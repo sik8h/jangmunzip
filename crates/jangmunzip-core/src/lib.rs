@@ -179,7 +179,22 @@ pub fn canonical_entry_key(name: &str) -> String {
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect();
-    crate::filename::compose_hangul(&parts.join("/")).to_lowercase()
+
+    // NTFS upcases with its own table, which collides some pairs that
+    // Unicode lowercase keeps apart (long s vs s, final sigma vs
+    // sigma, micro sign vs mu). Fold those too so a duplicate cannot
+    // hide behind the difference; over-folding only rejects a
+    // duplicate, never merges distinct extractions.
+    let lowered = crate::filename::compose_hangul(&parts.join("/")).to_lowercase();
+    lowered
+        .chars()
+        .map(|c| match c {
+            '\u{017f}' => 's',
+            '\u{03c2}' => '\u{03c3}',
+            '\u{00b5}' => '\u{03bc}',
+            _ => c,
+        })
+        .collect()
 }
 
 /// Create `dest` if needed. Refuses when `dest` already exists as a
@@ -388,7 +403,9 @@ pub fn create_unique_dir(parent: &std::path::Path, prefix: &str) -> Result<PathB
 /// duplicate (`a.txt` twice) is concealed from its listing API; the
 /// second copy would silently shadow the first. Returns
 /// `UnsafePath` on a file/file or file/dir canonical-name collision.
-/// Unparseable / ZIP64 archives return Ok (other guards still apply).
+/// ZIP64 archives are scanned via the ZIP64 EOCD locator/record.
+/// Unparseable archives return Ok (other guards still apply); a
+/// declared entry count over the listing cap is a bomb error.
 pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
     use std::collections::HashSet;
     use std::io::{Read, Seek, SeekFrom};
@@ -412,13 +429,38 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
     if rec.len() < 22 {
         return Ok(());
     }
-    let total = u16::from_le_bytes([rec[10], rec[11]]) as usize;
-    let central_size = u32::from_le_bytes([rec[12], rec[13], rec[14], rec[15]]) as u64;
-    let central_offset = u32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]) as u64;
+    let mut total = u16::from_le_bytes([rec[10], rec[11]]) as u64;
+    let mut central_size = u32::from_le_bytes([rec[12], rec[13], rec[14], rec[15]]) as u64;
+    let mut central_offset = u32::from_le_bytes([rec[16], rec[17], rec[18], rec[19]]) as u64;
     if total == 0xFFFF || central_size == 0xFFFF_FFFF || central_offset == 0xFFFF_FFFF {
-        return Ok(()); // ZIP64: listing-level guard still applies.
+        // ZIP64: the locator (PK\x06\x07, 20 bytes) sits right before
+        // the EOCD and points at the ZIP64 EOCD record (PK\x06\x06),
+        // whose u64 fields carry the real totals. Without this a
+        // duplicate entry could hide behind ZIP64 markers.
+        if eocd < 20 || &tail[eocd - 20..eocd - 16] != b"PK\x06\x07" {
+            return Ok(());
+        }
+        let loc = &tail[eocd - 20..eocd];
+        let z64_offset = u64::from_le_bytes(loc[8..16].try_into().unwrap());
+        if z64_offset + 56 > len {
+            return Ok(());
+        }
+        file.seek(SeekFrom::Start(z64_offset))?;
+        let mut z64 = [0u8; 56];
+        file.read_exact(&mut z64)?;
+        if &z64[0..4] != b"PK\x06\x06" {
+            return Ok(());
+        }
+        total = u64::from_le_bytes(z64[32..40].try_into().unwrap());
+        central_size = u64::from_le_bytes(z64[40..48].try_into().unwrap());
+        central_offset = u64::from_le_bytes(z64[48..56].try_into().unwrap());
     }
-    if central_offset + central_size > len {
+    if total > 100_000 {
+        return Err(Error::Bomb(format!(
+            "entry count {total} exceeds limit 100000"
+        )));
+    }
+    if central_offset.checked_add(central_size).map_or(true, |end| end > len) {
         return Ok(());
     }
     file.seek(SeekFrom::Start(central_offset))?;

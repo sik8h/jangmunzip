@@ -676,6 +676,7 @@ enum CliAction {
     SmartExtract {
         path: PathBuf,
         password: Option<String>,
+        password_stdin: bool,
     },
     Compress(Vec<PathBuf>),
     Gui(Option<PathBuf>),
@@ -702,6 +703,7 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
         return Ok(CliAction::SmartExtract {
             path: PathBuf::from(path),
             password,
+            password_stdin: args.iter().any(|a| a == "--password-stdin"),
         });
     }
     if let Some(pos) = args.iter().position(|a| a == "--open") {
@@ -736,9 +738,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             return Ok(());
         }
-        CliAction::SmartExtract { path, password } => {
+        CliAction::SmartExtract {
+            path,
+            password,
+            password_stdin,
+        } => {
+            // A password on the command line is visible in the process
+            // list and shell history; steer users to stdin instead.
+            if password.is_some() {
+                eprintln!(
+                    "경고: --password 값은 프로세스 목록과 셸 기록에 남습니다. --password-stdin 사용을 권장합니다."
+                );
+            }
+            let stdin_password = if *password_stdin {
+                use std::io::BufRead;
+                let mut line = String::new();
+                std::io::stdin().lock().read_line(&mut line).ok();
+                Some(line.trim_end_matches(['\r', '\n']).to_string())
+            } else {
+                None
+            };
+            let effective = stdin_password.as_deref().or(password.as_deref());
             let (dest, files, warnings) =
-                smart_extract_with_password(path, password.as_deref(), &mut |_| true)
+                smart_extract_with_password(path, effective, &mut |_| true)
                     .map_err(|e| e.to_string())?;
             for w in &warnings {
                 println!("warning: {w}");
@@ -1253,6 +1275,7 @@ mod cli_tests {
             CliAction::SmartExtract {
                 path: PathBuf::from("a.zip"),
                 password: None,
+                password_stdin: false,
             }
         );
         assert_eq!(
@@ -1260,6 +1283,7 @@ mod cli_tests {
             CliAction::SmartExtract {
                 path: PathBuf::from("a.zip"),
                 password: Some("pw".into()),
+                password_stdin: false,
             }
         );
     }
@@ -1276,6 +1300,7 @@ mod cli_tests {
             CliAction::SmartExtract {
                 path: PathBuf::from("a.zip"),
                 password: None,
+                password_stdin: false,
             }
         );
         assert_eq!(
@@ -1283,6 +1308,15 @@ mod cli_tests {
             CliAction::SmartExtract {
                 path: PathBuf::from("a.zip"),
                 password: Some("pw".into()),
+                password_stdin: false,
+            }
+        );
+        assert_eq!(
+            parse_cli(&args(&["--smart-extract", "a.zip", "--password-stdin"])).unwrap(),
+            CliAction::SmartExtract {
+                path: PathBuf::from("a.zip"),
+                password: None,
+                password_stdin: true,
             }
         );
         assert_eq!(parse_cli(&args(&[])).unwrap(), CliAction::Gui(None));

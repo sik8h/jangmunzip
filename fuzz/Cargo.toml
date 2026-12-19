@@ -15,6 +15,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 jangmunzip-core = { path = "../crates/jangmunzip-core" }
 jangmunzip-alz-egg = { path = "../crates/jangmunzip-alz-egg" }
+jangmunzip-formats = { path = "../crates/jangmunzip-formats" }
 
 [[bin]]
 name = "alz_egg_parse"
@@ -33,6 +34,13 @@ bench = false
 [[bin]]
 name = "sevenz_list"
 path = "fuzz_targets/sevenz_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rar_list_extract"
+path = "fuzz_targets/rar_list_extract.rs"
 test = false
 doc = false
 bench = false

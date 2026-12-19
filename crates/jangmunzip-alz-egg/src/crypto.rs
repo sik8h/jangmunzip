@@ -18,6 +18,27 @@ use aes::cipher::{BlockEncrypt, KeyInit};
 use hmac::{Hmac, Mac};
 use sha1::Sha1;
 
+/// Constant-time equality for password-verify values and auth codes,
+/// so a local timing side channel cannot byte-by-byte the check.
+fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Overwrite derived-key material before it goes out of scope.
+fn wipe(buf: &mut [u8]) {
+    for b in buf.iter_mut() {
+        *b = 0;
+    }
+    std::hint::black_box(buf);
+}
+
 // ---------- ZipCrypto (traditional PKWARE stream cipher) ----------
 
 /// Raw CRC32 update used by the ZipCrypto key schedule (no final xor).
@@ -112,14 +133,16 @@ pub fn aes_decrypt(
     pbkdf2::pbkdf2_hmac::<Sha1>(password, salt, 1000, &mut dk);
     let (key, rest) = dk.split_at(key_len);
     let (mac_key, gen_pv) = rest.split_at(key_len);
-    if gen_pv != pv {
+    if !ct_eq(gen_pv, pv) {
+        wipe(&mut dk);
         return Err(Error::WrongPassword);
     }
     // Authenticate before decrypting so tampered data is rejected early.
     let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(mac_key)
         .map_err(|_| Error::Invalid("hmac key size"))?;
     mac.update(data);
-    if mac.finalize().into_bytes()[..10] != *footer {
+    if !ct_eq(&mac.finalize().into_bytes()[..10], footer) {
+        wipe(&mut dk);
         return Err(Error::WrongPassword);
     }
     // WinZip AES CTR: little-endian counter starting at 1, ECB keystream.
@@ -142,6 +165,7 @@ pub fn aes_decrypt(
         };
         out.extend(chunk.iter().zip(keystream.iter()).map(|(a, b)| a ^ b));
     }
+    wipe(&mut dk);
     Ok(out)
 }
 
@@ -181,14 +205,16 @@ pub fn lea_decrypt(
     pbkdf2::pbkdf2_hmac::<Sha1>(password, salt, 1000, &mut dk);
     let (key, rest) = dk.split_at(key_len);
     let (mac_key, gen_pv) = rest.split_at(key_len);
-    if gen_pv != pv {
+    if !ct_eq(gen_pv, pv) {
+        wipe(&mut dk);
         return Err(Error::WrongPassword);
     }
     // Authenticate before decrypting so tampered data is rejected early.
     let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(mac_key)
         .map_err(|_| Error::Invalid("hmac key size"))?;
     mac.update(data);
-    if mac.finalize().into_bytes()[..10] != *footer {
+    if !ct_eq(&mac.finalize().into_bytes()[..10], footer) {
+        wipe(&mut dk);
         return Err(Error::WrongPassword);
     }
     let cipher = match bits {
@@ -202,5 +228,6 @@ pub fn lea_decrypt(
         let keystream = cipher.encrypt_block(&counter);
         out.extend(chunk.iter().zip(keystream.iter()).map(|(a, b)| a ^ b));
     }
+    wipe(&mut dk);
     Ok(out)
 }

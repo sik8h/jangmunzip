@@ -163,12 +163,21 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
 /// 뒤에 숨은 동일 이름 중복을 같은 키로 만든다.
 fn canonical_key(name: &str) -> String {
     let normalized = name.replace('\\', "/");
-    normalized
+    let lowered = normalized
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
         .collect::<Vec<_>>()
         .join("/")
-        .to_lowercase()
+        .to_lowercase();
+    lowered
+        .chars()
+        .map(|c| match c {
+            '\u{017f}' => 's',
+            '\u{03c2}' => '\u{03c3}',
+            '\u{00b5}' => '\u{03bc}',
+            _ => c,
+        })
+        .collect()
 }
 
 /// 선언된 해제 크기로 폭탄 여부를 미리 검사한다.

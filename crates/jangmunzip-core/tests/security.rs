@@ -488,3 +488,58 @@ fn review20261220_overwrite_corrupt_entry_preserves_original() {
     assert!(result.is_err(), "corrupt entry must fail");
     assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"original");
 }
+
+#[test]
+fn lane_f_zip64_duplicate_entries_blocked() {
+    // Same duplicate archive, but totals hidden behind ZIP64 markers:
+    // saturated EOCD + ZIP64 EOCD record + locator. The raw central
+    // scan must follow the locator instead of skipping the archive.
+    let dir = tmp("zip64-duplicate");
+    let plain = stored_zip(&[("a.txt", b"first"), ("a.txt", b"second")]);
+    let eocd = &plain[plain.len() - 22..];
+    let total = u16::from_le_bytes([eocd[10], eocd[11]]) as u64;
+    let central_size = u32::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15]]) as u64;
+    let central_offset = u32::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19]]) as u64;
+    let mut zip64 = plain[..plain.len() - 22].to_vec();
+    let z64_offset = zip64.len() as u64;
+    zip64.extend_from_slice(&0x0606_4b50u32.to_le_bytes()); // ZIP64 EOCD
+    zip64.extend_from_slice(&44u64.to_le_bytes()); // record size - 12
+    zip64.extend_from_slice(&45u16.to_le_bytes());
+    zip64.extend_from_slice(&45u16.to_le_bytes());
+    zip64.extend_from_slice(&0u32.to_le_bytes());
+    zip64.extend_from_slice(&0u32.to_le_bytes());
+    zip64.extend_from_slice(&total.to_le_bytes());
+    zip64.extend_from_slice(&total.to_le_bytes());
+    zip64.extend_from_slice(&central_size.to_le_bytes());
+    zip64.extend_from_slice(&central_offset.to_le_bytes());
+    zip64.extend_from_slice(&0x0706_4b50u32.to_le_bytes()); // locator
+    zip64.extend_from_slice(&0u32.to_le_bytes());
+    zip64.extend_from_slice(&z64_offset.to_le_bytes());
+    zip64.extend_from_slice(&1u32.to_le_bytes());
+    zip64.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // EOCD saturated
+    zip64.extend_from_slice(&0u16.to_le_bytes());
+    zip64.extend_from_slice(&0u16.to_le_bytes());
+    zip64.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    zip64.extend_from_slice(&0xFFFFu16.to_le_bytes());
+    zip64.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    zip64.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+    zip64.extend_from_slice(&0u16.to_le_bytes());
+    let zip = dir.join("dup64.zip");
+    std::fs::write(&zip, &zip64).unwrap();
+    assert!(
+        jangmunzip_core::check_zip_duplicates(&zip).is_err(),
+        "ZIP64-hidden duplicate must be refused"
+    );
+    let dest = dir.join("out");
+    assert!(extract_archive(&zip, &dest, None, &mut |_| true).is_err());
+    assert!(!dest.join("a.txt").exists());
+}
+
+#[test]
+fn lane_f_ntfs_case_fold_variants_collide() {
+    use jangmunzip_core::canonical_entry_key;
+    // Pairs NTFS upcasing collides but Unicode lowercase keeps apart.
+    assert_eq!(canonical_entry_key("\u{017f}ecret.txt"), canonical_entry_key("secret.txt"));
+    assert_eq!(canonical_entry_key("a\u{03c2}.txt"), canonical_entry_key("a\u{03c3}.txt"));
+    assert_eq!(canonical_entry_key("\u{00b5}.txt"), canonical_entry_key("\u{03bc}.txt"));
+}

@@ -12,13 +12,13 @@ changes. Nightly Rust is required.
 | `alz_egg_parse` | Own ALZ/EGG parser: header parse, entry walk, bounded extraction (entries ≤ 64, each ≤ 1 MB declared) |
 | `zip_list` | Core ZIP listing: duplicate scan, raw metadata, filename recovery |
 | `sevenz_list` | Core 7Z listing |
+| `rar_list_extract` | RAR listing + bounded extraction (≤1024 entries, ≤16 MiB) |
 
 Seed corpora live in `corpus/<target>/` (EGG seeds decoded from
 `fixtures/small/*.egg.b64`; ZIP seeds are tiny generated archives;
 7Z seeds `korean-lzma2`/`aes256`/`many-files` are real archives
 generated in-repo, see `fixtures/README.md` for provenance).
-RAR seeds live in `fixtures/small/*.rar.b64`; there is no RAR fuzz
-target yet.
+RAR seeds are decoded from `fixtures/small/*.rar.b64`.
 
 ## Run
 
@@ -30,6 +30,7 @@ cargo install cargo-fuzz
 cargo +nightly fuzz run alz_egg_parse -- -max_total_time=60
 cargo +nightly fuzz run zip_list -- -max_total_time=60
 cargo +nightly fuzz run sevenz_list -- -max_total_time=60
+cargo +nightly fuzz run rar_list_extract -- -max_total_time=60
 ```
 
 Useful flags: `-max_len=1048576` (cap input size), `-rss_limit_mb=2048`,

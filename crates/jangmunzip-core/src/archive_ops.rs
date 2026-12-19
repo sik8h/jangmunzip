@@ -349,6 +349,22 @@ fn limits() -> formats::Limits {
     formats::Limits::default()
 }
 
+/// Packed size for ratio guards. Split EGG volumes live beside the
+/// first volume, so counting only `path` understates the compressed
+/// size and the ratio guard false-positives on legitimate archives.
+fn packed_size(path: &Path, format: Format) -> Option<u64> {
+    if format == Format::Egg {
+        let total = egg_volumes(path)
+            .iter()
+            .filter_map(|v| std::fs::metadata(v).ok().map(|m| m.len()))
+            .fold(0u64, u64::saturating_add);
+        if total > 0 {
+            return Some(total);
+        }
+    }
+    std::fs::metadata(path).map(|m| m.len()).ok()
+}
+
 fn single_entry_name(path: &Path) -> String {
     let name = path
         .file_name()
@@ -444,6 +460,13 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
             crate::check_zip_duplicates(path)?;
             let file = File::open(path)?;
             let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Zip(e.to_string()))?;
+            if zip.len() > limits().max_entries {
+                return Err(Error::Bomb(format!(
+                    "entry count {} exceeds limit {}",
+                    zip.len(),
+                    limits().max_entries
+                )));
+            }
             let mut out = Vec::new();
             for i in 0..zip.len() {
                 // Raw: metadata only, so encrypted entries list without
@@ -481,6 +504,13 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
                 sevenz_rust2::Password::empty(),
             )
             .map_err(|e| Error::SevenZ(e.to_string()))?;
+            if reader.archive().files.len() > limits().max_entries {
+                return Err(Error::Bomb(format!(
+                    "entry count {} exceeds limit {}",
+                    reader.archive().files.len(),
+                    limits().max_entries
+                )));
+            }
             encrypted = (0..reader.archive().files.len())
                 .any(|i| reader.archive().is_file_encrypted(i));
             reader
@@ -500,6 +530,13 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
         }
         Format::Alz | Format::Egg => {
             let archive = parse_alz_egg(path, format)?;
+            if archive.entries.len() > limits().max_entries {
+                return Err(Error::Bomb(format!(
+                    "entry count {} exceeds limit {}",
+                    archive.entries.len(),
+                    limits().max_entries
+                )));
+            }
             split = archive.is_split;
             encrypted = archive.entries.iter().any(|e| e.encryption.is_some());
             archive
@@ -552,7 +589,7 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
     };
     let total_size: u64 = entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
     let mut warnings = Vec::new();
-    let packed = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let packed = packed_size(path, format).unwrap_or(0);
     let lim = limits();
     if packed > 0 && total_size >= 100 * 1024 * 1024 {
         let ratio = total_size / packed;
@@ -652,7 +689,7 @@ fn guard_listing(
         }
         total = total.saturating_add(e.size);
     }
-    let packed = std::fs::metadata(archive_path).map(|m| m.len()).ok();
+    let packed = packed_size(archive_path, listing.format);
     formats::check_declared(packed, total, &lim).map_err(|e| Error::Bomb(e.to_string()))?;
     Ok(())
 }
@@ -789,7 +826,7 @@ fn extract_archive_inner(
     let mut guard = WriteGuard {
         entry_written: 0,
         total_written: 0,
-        packed: std::fs::metadata(path).map(|m| m.len()).ok(),
+        packed: packed_size(path, listing.format),
     };
 
     let extracted = match listing.format {
@@ -1178,7 +1215,7 @@ fn extract_alz_egg_sel(
             }
             total = total.saturating_add(e.uncompressed_size);
         }
-        let packed = std::fs::metadata(path).map(|m| m.len()).ok();
+        let packed = packed_size(path, format);
         formats::check_declared(packed, total, &lim)
             .map_err(|e| Error::Bomb(e.to_string()))?;
         let all = archive

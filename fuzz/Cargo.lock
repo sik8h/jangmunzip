@@ -570,6 +570,7 @@ version = "0.0.0"
 dependencies = [
  "jangmunzip-alz-egg",
  "jangmunzip-core",
+ "jangmunzip-formats",
  "libfuzzer-sys",
 ]
 
