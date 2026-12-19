@@ -112,7 +112,11 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
         if part.ends_with('.')
             || part.ends_with(' ')
             || part.chars().any(|c| {
-                matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 0x20
+                matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    || (c as u32) < 0x20
+                    || c == '\u{7F}'
+                    || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
             })
         {
             return Err(Error::UnsafePath(name.to_string()));
@@ -132,10 +136,10 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
             .to_uppercase();
         if matches!(
             upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL"
-                | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
-                | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
-                | "LPT8" | "LPT9"
+            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
+                | "COM8" | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
+                | "LPT6" | "LPT7" | "LPT8" | "LPT9"
         ) {
             return Err(Error::UnsafePath(name.to_string()));
         }
@@ -351,6 +355,53 @@ fn copy_limited<R: Read>(
 
 // ---------- TAR 계열 ----------
 
+/// Caps the *decompressed* TAR stream bytes read. Listing a tar.gz
+/// otherwise decompresses the whole stream (skipping file data) with
+/// no byte limit, and extraction skips link/device entry data the
+/// same way, so a small bomb could burn unbounded CPU before any
+/// write guard trips. Allowance: total payload limit plus per-entry
+/// header slack.
+struct StreamCapReader<R: Read> {
+    inner: R,
+    remaining: u64,
+}
+
+impl<R: Read> StreamCapReader<R> {
+    fn new(inner: R, limits: &Limits) -> Self {
+        let allowance = limits
+            .max_total_bytes
+            .saturating_add((limits.max_entries as u64).saturating_mul(4096))
+            .saturating_add(64 * 1024);
+        Self { inner, remaining: allowance }
+    }
+}
+
+impl<R: Read> Read for StreamCapReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            // One probe byte: clean EOF at the cap is fine, more data
+            // means the stream exceeds the allowance.
+            let mut probe = [0u8; 1];
+            return match self.inner.read(&mut probe)? {
+                0 => Ok(0),
+                _ => Err(bomb_io("tar stream exceeds size allowance".into())),
+            };
+        }
+        let want = (buf.len() as u64).min(self.remaining) as usize;
+        let n = self.inner.read(&mut buf[..want])?;
+        self.remaining -= n as u64;
+        Ok(n)
+    }
+}
+
+fn tar_err(context: &str, e: io::Error) -> Error {
+    if e.to_string().contains("bomb:") {
+        Error::from(e)
+    } else {
+        Error::Format(format!("{context}: {e}"))
+    }
+}
+
 /// TAR 스트림 해제. 링크·장치 항목은 만들지 않고 건너뛴다.
 pub fn extract_tar<R: Read>(
     reader: R,
@@ -376,16 +427,16 @@ fn extract_tar_inner<R: Read>(
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<ExtractReport> {
-    let mut archive = tar::Archive::new(reader);
+    let mut archive = tar::Archive::new(StreamCapReader::new(reader, limits));
     let total = Rc::new(Cell::new(0u64));
     let mut report = ExtractReport::default();
     let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let entries = archive
         .entries()
-        .map_err(|e| Error::Format(format!("tar entries: {e}")))?;
+        .map_err(|e| tar_err("tar entries", e))?;
     for entry in entries {
-        let mut entry = entry.map_err(|e| Error::Format(format!("tar entry: {e}")))?;
+        let mut entry = entry.map_err(|e| tar_err("tar entry", e))?;
         if report.entries.len() + report.skipped >= limits.max_entries {
             return Err(Error::Bomb(format!(
                 "entry count exceeds limit {}",
@@ -728,10 +779,21 @@ pub fn extract_iso(image_path: &Path, dest: &Path, limits: &Limits) -> Result<Ex
     // 먼저 목록을 모아 선언 크기를 검사한다.
     let mut listing: Vec<(String, iso9660_joliet::Entry)> = Vec::new();
     iso.walk(|path, entry| {
+        if listing.len() >= limits.max_entries {
+            return Err(iso9660_joliet::Error::LimitExceeded(
+                iso9660_joliet::Limit::Records,
+            ));
+        }
         listing.push((path.to_string(), entry.clone()));
         Ok(())
     })
-    .map_err(|e| Error::Format(format!("iso walk: {e}")))?;
+    .map_err(|e| {
+        if matches!(e, iso9660_joliet::Error::LimitExceeded(_)) {
+            Error::Bomb(format!("iso walk: {e}"))
+        } else {
+            Error::Format(format!("iso walk: {e}"))
+        }
+    })?;
     if listing.len() > limits.max_entries {
         return Err(Error::Bomb(format!(
             "entry count exceeds limit {}",
@@ -866,13 +928,13 @@ pub struct ListedEntry {
 }
 
 pub fn list_tar<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
-    let mut archive = tar::Archive::new(reader);
+    let mut archive = tar::Archive::new(StreamCapReader::new(reader, limits));
     let mut out = Vec::new();
     let entries = archive
         .entries()
-        .map_err(|e| Error::Format(format!("tar entries: {e}")))?;
+        .map_err(|e| tar_err("tar entries", e))?;
     for entry in entries {
-        let entry = entry.map_err(|e| Error::Format(format!("tar entry: {e}")))?;
+        let entry = entry.map_err(|e| tar_err("tar entry", e))?;
         if out.len() >= limits.max_entries {
             return Err(Error::Bomb("entry count exceeds limit".into()));
         }
@@ -928,6 +990,11 @@ pub fn list_iso(image_path: &Path, limits: &Limits) -> Result<Vec<ListedEntry>> 
         .map_err(|e| Error::Format(format!("iso open: {e}")))?;
     let mut out = Vec::new();
     iso.walk(|path, entry| {
+        if out.len() >= limits.max_entries {
+            return Err(iso9660_joliet::Error::LimitExceeded(
+                iso9660_joliet::Limit::Records,
+            ));
+        }
         out.push(ListedEntry {
             name: path.to_string(),
             size: entry.size(),
@@ -937,7 +1004,13 @@ pub fn list_iso(image_path: &Path, limits: &Limits) -> Result<Vec<ListedEntry>> 
         });
         Ok(())
     })
-    .map_err(|e| Error::Format(format!("iso walk: {e}")))?;
+    .map_err(|e| {
+        if matches!(e, iso9660_joliet::Error::LimitExceeded(_)) {
+            Error::Bomb(format!("iso walk: {e}"))
+        } else {
+            Error::Format(format!("iso walk: {e}"))
+        }
+    })?;
     if out.len() > limits.max_entries {
         return Err(Error::Bomb("entry count exceeds limit".into()));
     }

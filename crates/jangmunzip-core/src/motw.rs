@@ -27,9 +27,20 @@ use std::path::Path;
 /// that Explorer would not warn about anyway. Office documents are
 /// included because Protected View keys off the same stream.
 const EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "exe", "dll", "bat", "cmd", "ps1", "psm1", "js", "jse", "vbs", "vbe", "wsf", "wsh", "msi",
-    "msp", "scr", "com", "jar", "lnk", "hta", "cpl", "reg", "doc", "docm", "xls", "xlsm", "ppt",
-    "pptm", "dotm", "xltm", "potm",
+    "exe", "dll", "bat", "cmd", "ps1", "psm1", "psd1", "js", "jse", "vbs", "vbe", "wsf", "wsh",
+    "msi", "msp", "scr", "com", "jar", "lnk", "hta", "cpl", "reg", "doc", "docm", "xls", "xlsm",
+    "ppt", "pptm", "dotm", "xltm", "potm",
+    // Installers / packages / mountable images (mounting an unstamped
+    // ISO drops the stamp for everything inside it).
+    "msix", "msixbundle", "appx", "appxbundle", "iso", "img", "vhd", "vhdx", "cab", "vsix",
+    "application", "xbap", "xaml", "gadget", "jnlp", "crx",
+    // Other Windows active-content / shell-executed types.
+    "scf", "url", "chm", "hlp", "inf", "ins", "isp", "msc", "pif", "mht", "mhtml", "library-ms",
+    "settingcontent-ms", "search-ms", "diagcab", "iqy", "slk", "xll", "addin", "mde", "nsh",
+    "shb", "sfx", "theme", "vb", "vxd", "wsc", "xnk", "py", "pyw", "rb", "pl",
+    // Nested archives: stamp them so the chain survives the next
+    // extraction instead of laundering the origin away.
+    "zip", "7z", "rar", "egg", "alz", "tar", "gz", "bz2", "xz", "zst", "tgz",
 ];
 
 /// True if `path` names a file type that should inherit the archive's
@@ -187,11 +198,12 @@ mod tests {
     fn executable_extensions() {
         for name in [
             "setup.exe", "SETUP.EXE", "run.bat", "a.ps1", "x.msi", "y.lnk", "z.jar",
-            "macro.docm", "trailing.exe.", "trailing.exe ",
+            "macro.docm", "trailing.exe.", "trailing.exe ", "disk.iso", "nested.zip",
+            "setup.msix", "link.url", "inner.egg",
         ] {
             assert!(is_executable_path(Path::new(name)), "{name}");
         }
-        for name in ["readme.txt", "photo.png", "archive.zip", "noext", "data.json"] {
+        for name in ["readme.txt", "photo.png", "noext", "data.json"] {
             assert!(!is_executable_path(Path::new(name)), "{name}");
         }
     }

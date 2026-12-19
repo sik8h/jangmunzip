@@ -433,3 +433,58 @@ fn low_duplicate_concealment_variants_blocked() {
     extract_archive(&zip, &dest, None, &mut |_| true).unwrap();
     assert_eq!(std::fs::read(dest.join("data/doc.txt")).unwrap(), b"hi");
 }
+
+#[test]
+fn review20261220_reserved_device_variants_blocked() {
+    let dest = PathBuf::from("out");
+    for name in ["COM0.txt", "LPT0", "CONIN$", "CONOUT$.txt", "conin$"] {
+        assert!(enclosed_path(&dest, name).is_err(), "{name} must be refused");
+    }
+    assert!(enclosed_path(&dest, "COM10.txt").is_ok());
+}
+
+#[test]
+fn review20261220_bidi_spoof_names_blocked() {
+    let dest = PathBuf::from("out");
+    for name in ["file\u{202E}exe.txt", "a\u{2066}b.txt", "a\u{FEFF}b.txt", "a\u{7F}b.txt"] {
+        assert!(enclosed_path(&dest, name).is_err(), "{name:?} must be refused");
+    }
+}
+
+#[test]
+fn review20261220_split_join_size_capped() {
+    let dir = tmp("split-cap");
+    let vol = dir.join("big.zip.001");
+    let f = std::fs::File::create(&vol).unwrap();
+    f.set_len(9 * 1024 * 1024 * 1024).unwrap();
+    drop(f);
+    let result = list_archive(&vol);
+    assert!(result.is_err(), "oversized split join must be refused before copying");
+}
+
+#[test]
+fn review20261220_overwrite_corrupt_entry_preserves_original() {
+    let dir = tmp("overwrite-corrupt");
+    let data = vec![b'A'; 100_000];
+    let zip = make_zip(&dir, "a.zip", &[("a.txt", &data)]);
+    // Corrupt the deflate stream so extraction fails mid-entry.
+    let mut bytes = std::fs::read(&zip).unwrap();
+    let mid = bytes.len() / 2;
+    for b in &mut bytes[mid..mid + 16] {
+        *b ^= 0xFF;
+    }
+    std::fs::write(&zip, &bytes).unwrap();
+    let dest = dir.join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("a.txt"), b"original").unwrap();
+    let result = extract_archive_with_policy(
+        &zip,
+        &dest,
+        None,
+        None,
+        OverwritePolicy::Overwrite,
+        &mut |_| true,
+    );
+    assert!(result.is_err(), "corrupt entry must fail");
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"original");
+}

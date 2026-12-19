@@ -10,7 +10,8 @@ use crate::filename::recover_filename;
 use crate::motw;
 use crate::{
     alz_egg, canonical_entry_key, cleanup_created, create_new_file, create_unique_dir,
-    enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats, publish_no_overwrite, shell,
+    enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats, publish_no_overwrite,
+    replace_file, shell,
     unique_temp_sibling, validate_component, validate_output_name, ArchiveInput, Error, Result,
 };
 use std::collections::HashSet;
@@ -70,26 +71,40 @@ pub enum OverwritePolicy {
     Skip,
 }
 
-/// Prepare `out_path` for writing under `policy`.
-/// Returns `Ok(false)` when the entry should be skipped.
-/// Symlinks and directories are never overwritten.
-fn prepare_target(out_path: &Path, policy: OverwritePolicy) -> Result<bool> {
+/// How to write one extraction target under the overwrite policy.
+/// `Replace` never removes the existing file up front: callers write
+/// a temp sibling first and swap it in only after the entry decoded
+/// cleanly, so a corrupt entry cannot destroy the previous file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetAction {
+    WriteNew,
+    Skip,
+    Replace,
+}
+
+fn prepare_target(out_path: &Path, policy: OverwritePolicy) -> Result<TargetAction> {
     match std::fs::symlink_metadata(out_path) {
-        Err(_) => Ok(true),
+        Err(_) => Ok(TargetAction::WriteNew),
         Ok(md) => match policy {
             OverwritePolicy::Refuse => {
                 Err(Error::AlreadyExists(out_path.display().to_string()))
             }
-            OverwritePolicy::Skip => Ok(false),
+            OverwritePolicy::Skip => Ok(TargetAction::Skip),
             OverwritePolicy::Overwrite => {
                 if md.file_type().is_symlink() || md.is_dir() {
                     return Err(Error::UnsafePath(out_path.display().to_string()));
                 }
-                std::fs::remove_file(out_path)?;
-                Ok(true)
+                Ok(TargetAction::Replace)
             }
         },
     }
+}
+
+/// Cap on archive bytes we copy/read whole (split join, ALZ/EGG
+/// in-memory parse): extraction output is capped at max_total, so a
+/// far larger archive can only be a disk/memory filler.
+fn archive_bytes_cap() -> u64 {
+    limits().max_total_bytes.saturating_add(256 * 1024 * 1024)
 }
 
 /// Entry names whose extraction target under `dest` already exists.
@@ -301,9 +316,19 @@ fn join_split_volumes(path: &Path) -> Result<Option<JoinedArchive>> {
             )));
         }
     }
+    let joined_size: u64 = volumes
+        .iter()
+        .map(|(_, p)| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+        .fold(0u64, u64::saturating_add);
+    if joined_size > archive_bytes_cap() {
+        return Err(Error::Bomb(format!(
+            "split volumes total {joined_size} > limit {}",
+            archive_bytes_cap()
+        )));
+    }
     let tmp = unique_temp_sibling(&std::env::temp_dir().join("jangmunzip-joined"));
     let result = (|| -> Result<()> {
-        let mut out = File::create(&tmp)?;
+        let mut out = create_new_file(&tmp)?;
         for (_, vol_path) in &volumes {
             let mut src = File::open(vol_path)?;
             io::copy(&mut src, &mut out)?;
@@ -372,11 +397,21 @@ fn egg_volumes(path: &Path) -> Vec<PathBuf> {
 fn parse_alz_egg(path: &Path, format: Format) -> Result<alz_egg::Archive> {
     match format {
         Format::Alz => {
+            if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > archive_bytes_cap() {
+                return Err(Error::Bomb("archive exceeds size limit".into()));
+            }
             let data = std::fs::read(path)?;
             alz_egg::Archive::parse_alz(&data).map_err(|e| other_err(e.to_string()))
         }
         Format::Egg => {
             let vols = egg_volumes(path);
+            let total: u64 = vols
+                .iter()
+                .map(|v| std::fs::metadata(v).map(|m| m.len()).unwrap_or(0))
+                .fold(0u64, u64::saturating_add);
+            if total > archive_bytes_cap() {
+                return Err(Error::Bomb("archive exceeds size limit".into()));
+            }
             let datas: Vec<Vec<u8>> = vols
                 .iter()
                 .map(std::fs::read)
@@ -515,7 +550,7 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
         }
         _ => unreachable!(),
     };
-    let total_size: u64 = entries.iter().map(|e| e.size).sum();
+    let total_size: u64 = entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
     let mut warnings = Vec::new();
     let packed = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let lim = limits();
@@ -730,7 +765,7 @@ fn extract_archive_inner(
         .iter()
         .filter(|e| wanted(selected, &e.name))
         .map(|e| e.size)
-        .sum();
+        .fold(0u64, u64::saturating_add);
     let total_entries = listing
         .entries
         .iter()
@@ -797,21 +832,38 @@ fn extract_archive_inner(
         ),
         f if f.is_single_file() => {
             let out = enclosed_path(dest, &single_entry_name(path))?;
-            if !prepare_target(&out, policy)? {
+            let action = prepare_target(&out, policy)?;
+            if action == TargetAction::Skip {
                 return Ok(Vec::new());
             }
+            // Replace: decode into a temp sibling, swap in on success.
+            let write_target = if action == TargetAction::Replace {
+                unique_temp_sibling(&out)
+            } else {
+                out.clone()
+            };
             let file = File::open(path)?;
             let packed = std::fs::metadata(path).map(|m| m.len()).ok();
             let n = match f {
-                Format::Gz => formats::extract_gz(file, &out, packed, &limits()),
-                Format::Bz2 => formats::extract_bz2(file, &out, packed, &limits()),
-                Format::Xz => formats::extract_xz(file, &out, packed, &limits()),
-                _ => formats::extract_zst(file, &out, packed, &limits()),
+                Format::Gz => formats::extract_gz(file, &write_target, packed, &limits()),
+                Format::Bz2 => formats::extract_bz2(file, &write_target, packed, &limits()),
+                Format::Xz => formats::extract_xz(file, &write_target, packed, &limits()),
+                _ => formats::extract_zst(file, &write_target, packed, &limits()),
             }
             .map_err(|e| other_err(e.to_string()));
             let n = match n {
-                Ok(n) => n,
+                Ok(n) => {
+                    if action == TargetAction::Replace {
+                        if let Err(e) = replace_file(&write_target, &out) {
+                            let _ = std::fs::remove_file(&write_target);
+                            cleanup_created(&created_files, &created_dirs);
+                            return Err(e);
+                        }
+                    }
+                    n
+                }
                 Err(e) => {
+                    let _ = std::fs::remove_file(&write_target);
                     cleanup_created(&created_files, &created_dirs);
                     return Err(e);
                 }
@@ -863,29 +915,57 @@ fn copy_with_progress(
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<bool> {
     ensure_parent_dirs(dest, out_path, created_dirs)?;
-    if !prepare_target(out_path, policy)? {
+    let action = prepare_target(out_path, policy)?;
+    if action == TargetAction::Skip {
         // Skip: drain the entry so solid blocks stay aligned.
         let mut sink = io::sink();
         io::copy(src, &mut sink)?;
         return Ok(false);
     }
-    let mut out = create_new_file(out_path)?;
-    created_files.push(out_path.to_path_buf());
-    guard.entry_written = 0;
-    let mut buf = [0u8; 64 * 1024];
-    loop {
-        let n = src.read(&mut buf)?;
-        if n == 0 {
-            break;
+    // Replace: stream into a temp sibling and swap in only after the
+    // entry decoded cleanly, preserving the previous file on error.
+    let write_target = if action == TargetAction::Replace {
+        unique_temp_sibling(out_path)
+    } else {
+        out_path.to_path_buf()
+    };
+    let result = (|| -> Result<()> {
+        let mut out = create_new_file(&write_target)?;
+        if action == TargetAction::WriteNew {
+            created_files.push(out_path.to_path_buf());
         }
-        guard.check(n as u64)?;
-        out.write_all(&buf[..n])?;
-        prog.done_bytes += n as u64;
-        if !progress(prog) {
-            return Err(cancelled());
+        guard.entry_written = 0;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = src.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            guard.check(n as u64)?;
+            out.write_all(&buf[..n])?;
+            prog.done_bytes += n as u64;
+            if !progress(prog) {
+                return Err(cancelled());
+            }
+        }
+        out.flush()?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            if action == TargetAction::Replace {
+                replace_file(&write_target, out_path)?;
+                created_files.push(out_path.to_path_buf());
+            }
+            Ok(true)
+        }
+        Err(e) => {
+            if action == TargetAction::Replace {
+                let _ = std::fs::remove_file(&write_target);
+            }
+            Err(e)
         }
     }
-    Ok(true)
 }
 
 fn ensure_entry_dir(
@@ -1081,8 +1161,33 @@ fn extract_alz_egg_sel(
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let archive = parse_alz_egg(path, format)?;
+    // Solid EGG decompresses the whole block for any entry, including
+    // unselected ones the listing guard never counted. Cap the full
+    // declared total first, then decompress exactly once (the old
+    // per-entry path re-decompressed the block for every entry).
+    let mut solid_datas: Option<Vec<Option<Vec<u8>>>> = None;
+    if archive.is_solid {
+        let lim = limits();
+        let mut total = 0u64;
+        for e in &archive.entries {
+            if e.uncompressed_size > lim.max_entry_bytes {
+                return Err(Error::Bomb(format!(
+                    "entry {} declared {} > limit {}",
+                    e.name, e.uncompressed_size, lim.max_entry_bytes
+                )));
+            }
+            total = total.saturating_add(e.uncompressed_size);
+        }
+        let packed = std::fs::metadata(path).map(|m| m.len()).ok();
+        formats::check_declared(packed, total, &lim)
+            .map_err(|e| Error::Bomb(e.to_string()))?;
+        let all = archive
+            .extract_all_with_password(password)
+            .map_err(alz_egg_err)?;
+        solid_datas = Some(all.into_iter().map(|(_, d)| Some(d)).collect());
+    }
     let mut extracted = Vec::new();
-    for entry in &archive.entries {
+    for (idx, entry) in archive.entries.iter().enumerate() {
         if !wanted(selected, &entry.name) {
             continue;
         }
@@ -1095,19 +1200,41 @@ fn extract_alz_egg_sel(
         if !progress(prog) {
             return Err(cancelled());
         }
-        let data = archive
-            .extract_with_password(entry, password)
-            .map_err(alz_egg_err)?;
+        let data = match &mut solid_datas {
+            Some(datas) => datas[idx].take().unwrap_or_default(),
+            None => archive
+                .extract_with_password(entry, password)
+                .map_err(alz_egg_err)?,
+        };
         guard.entry_written = 0;
         guard.check(data.len() as u64)?;
         ensure_parent_dirs(dest, &out_path, created_dirs)?;
-        if !prepare_target(&out_path, policy)? {
+        let action = prepare_target(&out_path, policy)?;
+        if action == TargetAction::Skip {
             prog.done_entries += 1;
             continue;
         }
-        let mut out = create_new_file(&out_path)?;
+        let write_target = if action == TargetAction::Replace {
+            unique_temp_sibling(&out_path)
+        } else {
+            out_path.clone()
+        };
+        let write_result = (|| -> Result<()> {
+            let mut out = create_new_file(&write_target)?;
+            out.write_all(&data)?;
+            out.flush()?;
+            Ok(())
+        })();
+        if let Err(e) = write_result {
+            if action == TargetAction::Replace {
+                let _ = std::fs::remove_file(&write_target);
+            }
+            return Err(e);
+        }
+        if action == TargetAction::Replace {
+            replace_file(&write_target, &out_path)?;
+        }
         created_files.push(out_path.clone());
-        out.write_all(&data)?;
         prog.done_bytes += data.len() as u64;
         prog.done_entries += 1;
         if !progress(prog) {
@@ -1200,13 +1327,18 @@ fn extract_formats_sel(
                     }
                     prog.current_file = rel.clone();
                     ensure_parent_dirs(dest, &target, created_dirs)?;
-                    if !prepare_target(&target, policy)? {
+                    let action = prepare_target(&target, policy)?;
+                    if action == TargetAction::Skip {
                         prog.done_entries += 1;
                         continue;
                     }
-                    // H4: hard-link publish fails if the target
-                    // appeared meanwhile (rename would replace on Unix).
-                    publish_no_overwrite(&tmp.join(&entry.path), &target)?;
+                    if action == TargetAction::Replace {
+                        replace_file(&tmp.join(&entry.path), &target)?;
+                    } else {
+                        // H4: hard-link publish fails if the target
+                        // appeared meanwhile (rename would replace).
+                        publish_no_overwrite(&tmp.join(&entry.path), &target)?;
+                    }
                     created_files.push(target.clone());
                     prog.done_bytes += entry.size;
                     prog.done_entries += 1;
@@ -1647,7 +1779,7 @@ fn create_archive_inner(
                 2 => Some(9),
                 _ => Some(6),
             };
-            let file = File::create(output)?;
+            let file = create_new_file(output)?;
             let mut writer = zip::ZipWriter::new(file);
             #[cfg_attr(not(feature = "zip-aes"), allow(unused_mut))]
             let mut options = zip::write::SimpleFileOptions::default()
@@ -1690,6 +1822,9 @@ fn create_archive_inner(
                 2 => 9,
                 _ => 6,
             };
+            // Claim the unique temp name first so a planted symlink
+            // cannot redirect the truncating create below.
+            drop(create_new_file(output)?);
             let mut writer = sevenz_rust2::ArchiveWriter::create(output)
                 .map_err(|e| Error::SevenZ(e.to_string()))?;
             writer.set_encrypt_header(false);
@@ -1755,6 +1890,17 @@ fn verify_password_inner(path: &Path, password: &str) -> Result<bool> {
     let listing = list_archive(path)?;
     if !listing.encrypted {
         return Ok(true);
+    }
+    // Verification decompresses the first entry (ALZ/EGG in memory,
+    // 7Z streamed for CRC): apply the same declared-size caps as
+    // extraction so a bomb cannot burn memory/CPU at the prompt.
+    let lim = limits();
+    if listing.total_size > lim.max_total_bytes
+        || listing.entries.iter().any(|e| e.size > lim.max_entry_bytes)
+    {
+        return Err(Error::Bomb(
+            "declared size exceeds limit".into(),
+        ));
     }
     match listing.format {
         Format::Alz | Format::Egg => {

@@ -334,3 +334,33 @@ fn list_tar_and_rar() {
     let gz = enc.finish().unwrap();
     assert_eq!(list_tar_gz(gz.as_slice(), &Limits::default()).unwrap().len(), 3);
 }
+
+#[test]
+fn review20261220_tar_listing_stream_capped() {
+    // Listing must not decompress an unbounded stream: with a tiny
+    // total limit the stream cap trips instead of listing entries.
+    let bytes = make_tar();
+    let limits = Limits {
+        max_total_bytes: 1024,
+        max_entries: 10,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        list_tar(bytes.as_slice(), &limits),
+        Err(Error::Bomb(_))
+    ));
+    let dir = tmp("tar-stream-cap");
+    assert!(matches!(
+        extract_tar(bytes.as_slice(), &dir.join("out"), None, &limits),
+        Err(Error::Bomb(_))
+    ));
+}
+
+#[test]
+fn review20261220_safe_join_reserved_and_bidi() {
+    let dest = Path::new("out");
+    for name in ["COM0.txt", "LPT0", "CONIN$", "file\u{202E}exe.txt"] {
+        assert!(safe_join(dest, name).is_err(), "{name:?} must be refused");
+    }
+    assert!(safe_join(dest, "정상.txt").is_ok());
+}

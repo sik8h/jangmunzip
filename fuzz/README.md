@@ -14,7 +14,11 @@ changes. Nightly Rust is required.
 | `sevenz_list` | Core 7Z listing |
 
 Seed corpora live in `corpus/<target>/` (EGG seeds decoded from
-`fixtures/small/*.egg.b64`; ZIP seeds are tiny generated archives).
+`fixtures/small/*.egg.b64`; ZIP seeds are tiny generated archives;
+7Z seeds `korean-lzma2`/`aes256`/`many-files` are real archives
+generated in-repo, see `fixtures/README.md` for provenance).
+RAR seeds live in `fixtures/small/*.rar.b64`; there is no RAR fuzz
+target yet.
 
 ## Run
 

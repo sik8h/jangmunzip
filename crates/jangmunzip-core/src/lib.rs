@@ -94,7 +94,15 @@ pub fn validate_component(part: &str) -> Result<()> {
         || part.ends_with(' ')
         || part
             .chars()
-            .any(|c| matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (c as u32) < 0x20);
+            .any(|c| {
+                matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    || (c as u32) < 0x20
+                    || c == '\u{7F}'
+                    // Bidi controls / BOM spoof the displayed extension
+                    // (e.g. "file<RLO>exe.txt" renders as "filetxt.exe").
+                    || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+            });
     if bad {
         return Err(Error::UnsafePath(part.to_string()));
     }
@@ -115,9 +123,10 @@ pub fn validate_component(part: &str) -> Result<()> {
         .to_uppercase();
     let reserved = matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
+            | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
+            | "LPT8" | "LPT9"
     );
     if reserved {
         return Err(Error::UnsafePath(part.to_string()));
@@ -294,14 +303,56 @@ pub fn publish_no_overwrite(temp: &std::path::Path, output: &std::path::Path) ->
             let _ = std::fs::remove_file(temp);
             Err(Error::AlreadyExists(output.display().to_string()))
         }
-        Err(_) => {
-            // Filesystem without hard links: check-then-rename fallback.
-            if output.symlink_metadata().is_ok() {
-                let _ = std::fs::remove_file(temp);
-                return Err(Error::AlreadyExists(output.display().to_string()));
-            }
-            std::fs::rename(temp, output)?;
+        Err(_) => publish_via_copy(temp, output),
+    }
+}
+
+/// No-overwrite publish by copying: `create_new` fails if the target
+/// appeared meanwhile (a check-then-rename fallback would replace it
+/// on both Unix and Windows). Also works across filesystems, where
+/// hard links and rename both fail.
+fn publish_via_copy(temp: &std::path::Path, output: &std::path::Path) -> Result<()> {
+    let mut src = std::fs::File::open(temp)?;
+    let mut dst = create_new_file(output)?;
+    let copied = std::io::copy(&mut src, &mut dst);
+    drop(dst);
+    match copied {
+        Ok(_) => {
+            let _ = std::fs::remove_file(temp);
             Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(output);
+            Err(Error::Io(e))
+        }
+    }
+}
+
+/// Replace `output` with the finished temp file `temp` (overwrite
+/// policy only). The temp file is fully written before this runs, so
+/// a failed extraction never destroys the previous file. Same-volume
+/// rename replaces atomically; cross-volume falls back to copying
+/// into a temp sibling of `output` first, then renaming that.
+pub fn replace_file(temp: &std::path::Path, output: &std::path::Path) -> Result<()> {
+    if std::fs::rename(temp, output).is_ok() {
+        return Ok(());
+    }
+    let sibling = unique_temp_sibling(output);
+    let staged = (|| -> Result<()> {
+        let mut src = std::fs::File::open(temp)?;
+        let mut dst = create_new_file(&sibling)?;
+        std::io::copy(&mut src, &mut dst)?;
+        Ok(())
+    })();
+    match staged {
+        Ok(()) => {
+            std::fs::rename(&sibling, output)?;
+            let _ = std::fs::remove_file(temp);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(&sibling);
+            Err(e)
         }
     }
 }
@@ -406,4 +457,30 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
         pos = name_end + extra_len + comment_len;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod publish_tests {
+    use super::*;
+
+    #[test]
+    fn publish_via_copy_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!(
+            "jangmunzip-publish-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let temp = dir.join("temp.bin");
+        let out = dir.join("out.bin");
+        std::fs::write(&temp, b"new").unwrap();
+        std::fs::write(&out, b"original").unwrap();
+        assert!(publish_via_copy(&temp, &out).is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"original");
+        std::fs::remove_file(&out).unwrap();
+        publish_via_copy(&temp, &out).unwrap();
+        assert_eq!(std::fs::read(&out).unwrap(), b"new");
+        assert!(!temp.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

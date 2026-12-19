@@ -159,7 +159,11 @@ pub fn is_unsafe_path(path: &str) -> bool {
             || c.ends_with('.')
             || c.ends_with(' ')
             || c.chars().any(|ch| {
-                matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*') || (ch as u32) < 0x20
+                matches!(ch, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+                    || (ch as u32) < 0x20
+                    || ch == '\u{7F}'
+                    || matches!(ch, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
             })
             || matches!(
                 c.split('.')
@@ -176,10 +180,10 @@ pub fn is_unsafe_path(path: &str) -> bool {
                     .collect::<String>()
                     .to_uppercase()
                     .as_str(),
-                "CON" | "PRN" | "AUX" | "NUL"
-                    | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
-                    | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
-                    | "LPT8" | "LPT9"
+                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+                    | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
+                    | "COM8" | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
+                    | "LPT6" | "LPT7" | "LPT8" | "LPT9"
             )
     })
 }
@@ -230,6 +234,8 @@ pub fn sanitize_folder_name(name: &str) -> String {
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
                 || (c as u32) < 0x20
+                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
+                    | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
             {
                 '_'
             } else {
@@ -246,9 +252,10 @@ pub fn sanitize_folder_name(name: &str) -> String {
     let upper = cleaned.to_uppercase();
     let reserved = matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL"
-            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
+            | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
+            | "LPT8" | "LPT9"
     );
     if reserved {
         cleaned.push('_');
@@ -323,7 +330,7 @@ pub fn plan(
         return Err(blocks);
     }
 
-    let total_uncompressed: u64 = info.entries.iter().map(|e| e.size).sum();
+    let total_uncompressed: u64 = info.entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
 
     // 규칙 1: 압축 폭탄 비율 경고
     let mut warnings = Vec::new();
@@ -621,5 +628,14 @@ mod tests {
         assert!(!p.open_folder_after);
         assert!(!p.delete_source);
         assert_eq!(p.file_collision, FileCollisionPolicy::Ask);
+    }
+
+    #[test]
+    fn review20261220_reserved_and_bidi_unsafe() {
+        for name in ["COM0.txt", "LPT0", "CONIN$", "file\u{202E}exe.txt"] {
+            assert!(is_unsafe_path(name), "{name:?}");
+        }
+        assert_eq!(sanitize_folder_name("COM0"), "COM0_");
+        assert_eq!(sanitize_folder_name("CONIN$"), "CONIN$_");
     }
 }

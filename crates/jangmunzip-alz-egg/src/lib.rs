@@ -759,7 +759,7 @@ impl Archive {
                 "solid + encryption (no EggDotNet code path)".into(),
             ));
         }
-        let total: u64 = self.entries.iter().map(|e| e.uncompressed_size).sum();
+        let total: u64 = self.entries.iter().map(|e| e.uncompressed_size).fold(0u64, u64::saturating_add);
         let raw = self.raw(blk.data_pos, blk.compressed_size)?;
         let whole = decompress(blk.method, raw, total)?;
         if whole.len() as u64 != total {
