@@ -4,13 +4,15 @@
 
 [English](README.en.md)
 
-> 개발 중입니다. 아직 배포판은 없습니다.
+> **v0.1.0 게시됨 (2026-12-20).** 다운로드: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) — `jangmunzip.exe` 7.82MiB, 무설치 단일 파일. winget 등록 진행 중.
+
+![장문집 메인 화면](docs/screenshots/main.png)
 
 ## 원칙
 
 - 광고 없음, 계정 없음, 추적 없음, 네트워크 호출 없음
 - 회사·공공기관에서도 무료
-- 무설치 단일 EXE, 목표 10MB 이하
+- 무설치 단일 EXE (v0.1.0 실측 7.82MiB)
 - 소스 전체 공개
 
 ## 지원 포맷
@@ -29,6 +31,9 @@ ALZ·EGG·RAR로 새로 압축하는 기능은 만들지 않습니다.
 
 ## 기능
 
+![압축 설정](docs/screenshots/compress.png)
+![내용 미리보기](docs/screenshots/preview.png)
+
 - 한글 파일명 깨짐 자동 복구 (CP949 / UTF-8 / macOS 자소 분리)
 - 분할 압축: ZIP·7Z 모두 100MB / 1GB 단계, `.001`부터 볼륨 자동 재조립
 - 암호 압축: 7Z AES-256 (비밀번호 확인 입력, ZIP 암호 압축은 미지원)
@@ -37,11 +42,12 @@ ALZ·EGG·RAR로 새로 압축하는 기능은 만들지 않습니다.
 - 덮어쓰기 확인: 기존 파일이 있으면 취소(기본값)·건너뛰기·덮어쓰기 중 선택
 - 라이트/다크 화면
 
-## 현재 상태 (2026-12-19 실측)
+## 현재 상태 (2026-12-20 실측)
 
-- 테스트 113개 통과 (ZIP·7Z 왕복 해시, ALZ·EGG 전 방식·전 암호, 나머지 포맷, 셸 규칙)
-- 실행 파일 용량 10.25MB (Linux 실측, 축소 패치 적용). Windows EXE 용량은 CI 실측 예정
-- Windows EXE 용량·한글 입력·실화면은 CI/실기 확인 전
+- v0.1.0 릴리스 게시: [다운로드](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) (`jangmunzip.exe` 8,203,264바이트, 7.82MiB)
+- 테스트 125개 통과 (ZIP·7Z 왕복 해시, ALZ·EGG 전 방식·전 암호, 나머지 포맷, 셸 규칙)
+- winget 등록 진행 중
+- 한글 입력·실화면은 Windows 실기 확인 전
 
 ## 빌드
 
