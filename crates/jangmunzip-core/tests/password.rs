@@ -7,6 +7,15 @@ use jangmunzip_core::archive_ops::{
 };
 use jangmunzip_core::Error;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Unique suffix per call: parallel tests in one process must never
+/// share a fixture/output path, or one test truncating the file while
+/// another reads it yields "truncated archive at 0" (CI #9, Windows).
+fn unique() -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    COUNTER.fetch_add(1, Ordering::Relaxed)
+}
 
 fn fixture() -> PathBuf {
     // Small fixtures are committed as base64 under fixtures/small/ and
@@ -21,7 +30,11 @@ fn fixture() -> PathBuf {
     let b64 = manifest.join("../../fixtures/small/lorem_long_aes256.egg.b64");
     let text = std::fs::read_to_string(&b64)
         .unwrap_or_else(|e| panic!("fixture base64 {}: {e}", b64.display()));
-    let dir = std::env::temp_dir().join(format!("jangmunzip-pw-fixture-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!(
+        "jangmunzip-pw-fixture-{}-{}",
+        std::process::id(),
+        unique()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("lorem_long_aes256.egg");
     std::fs::write(&out, base64_decode(&text)).unwrap();
@@ -59,8 +72,9 @@ fn base64_decode(text: &str) -> Vec<u8> {
 
 fn temp_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
-        "jangmunzip-pw-{tag}-{}",
-        std::process::id()
+        "jangmunzip-pw-{tag}-{}-{}",
+        std::process::id(),
+        unique()
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
