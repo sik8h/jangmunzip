@@ -9,9 +9,52 @@ use jangmunzip_core::Error;
 use std::path::PathBuf;
 
 fn fixture() -> PathBuf {
-    let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    p.push("../jangmunzip-alz-egg/tests/fixtures/lorem_long_aes256.egg");
-    p
+    // Small fixtures are committed as base64 under fixtures/small/ and
+    // are NOT downloaded by fetch-fixtures.sh, so materialize the file
+    // from the base64 copy (same approach as alz-egg/tests/fixtures.rs).
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let downloaded =
+        manifest.join("../jangmunzip-alz-egg/tests/fixtures/lorem_long_aes256.egg");
+    if downloaded.exists() {
+        return downloaded;
+    }
+    let b64 = manifest.join("../../fixtures/small/lorem_long_aes256.egg.b64");
+    let text = std::fs::read_to_string(&b64)
+        .unwrap_or_else(|e| panic!("fixture base64 {}: {e}", b64.display()));
+    let dir = std::env::temp_dir().join(format!("jangmunzip-pw-fixture-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("lorem_long_aes256.egg");
+    std::fs::write(&out, base64_decode(&text)).unwrap();
+    out
+}
+
+fn base64_decode(text: &str) -> Vec<u8> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &c in text.as_bytes() {
+        if c == b'=' {
+            break;
+        }
+        let Some(v) = val(c) else { continue };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
 }
 
 fn temp_dir(tag: &str) -> PathBuf {

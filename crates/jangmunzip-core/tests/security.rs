@@ -16,6 +16,35 @@ fn tmp(name: &str) -> PathBuf {
     dir
 }
 
+fn base64_decode(text: &str) -> Vec<u8> {
+    fn val(c: u8) -> Option<u32> {
+        match c {
+            b'A'..=b'Z' => Some((c - b'A') as u32),
+            b'a'..=b'z' => Some((c - b'a' + 26) as u32),
+            b'0'..=b'9' => Some((c - b'0' + 52) as u32),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let mut out = Vec::new();
+    let mut acc: u32 = 0;
+    let mut bits = 0;
+    for &c in text.as_bytes() {
+        if c == b'=' {
+            break;
+        }
+        let Some(v) = val(c) else { continue };
+        acc = (acc << 6) | v;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
 /// Make a ZIP with the given (entry name, contents) pairs.
 fn make_zip(dir: &PathBuf, file: &str, entries: &[(&str, &[u8])]) -> PathBuf {
     let mut inputs = Vec::new();
@@ -280,11 +309,21 @@ fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[test]
 fn h1_egg_zeros_bomb_blocked() {
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../jangmunzip-alz-egg/tests/fixtures/zeros.egg");
-    if !fixture.exists() {
-        return;
-    }
+    // zeros.egg is a small fixture committed as base64; fetch-fixtures.sh
+    // does not download it, so materialize it instead of silently skipping.
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let downloaded = manifest.join("../jangmunzip-alz-egg/tests/fixtures/zeros.egg");
+    let fixture = if downloaded.exists() {
+        downloaded
+    } else {
+        let b64 = manifest.join("../../fixtures/small/zeros.egg.b64");
+        let text = std::fs::read_to_string(&b64)
+            .unwrap_or_else(|e| panic!("fixture base64 {}: {e}", b64.display()));
+        let dir = tmp("egg-bomb-fixture");
+        let out = dir.join("zeros.egg");
+        std::fs::write(&out, base64_decode(&text)).unwrap();
+        out
+    };
     let listing = list_archive(&fixture).unwrap();
     assert!(
         !listing.warnings.is_empty(),
