@@ -56,8 +56,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # .cargo/config.toml links with ld.lld (--icf=all) for size.
-      - name: Install lld
-        run: sudo apt-get update && sudo apt-get install -y lld
+      # yeslogic-fontconfig-sys (via Slint) probes fontconfig with
+      # pkg-config at build time, so the dev package is required.
+      # Package name differs by Ubuntu release; try both.
+      - name: Install lld and fontconfig
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y lld libfontconfig1-dev pkg-config \
+            || sudo apt-get install -y lld libfontconfig-dev pkg-config
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache ALZ/EGG fixtures
