@@ -1,0 +1,38 @@
+[package]
+name = "jangmunzip-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+# Detached from the main workspace: fuzzing needs nightly + libFuzzer and
+# must never affect the release build or its size gate.
+[workspace]
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+jangmunzip-core = { path = "../crates/jangmunzip-core" }
+jangmunzip-alz-egg = { path = "../crates/jangmunzip-alz-egg" }
+
+[[bin]]
+name = "alz_egg_parse"
+path = "fuzz_targets/alz_egg_parse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "zip_list"
+path = "fuzz_targets/zip_list.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "sevenz_list"
+path = "fuzz_targets/sevenz_list.rs"
+test = false
+doc = false
+bench = false

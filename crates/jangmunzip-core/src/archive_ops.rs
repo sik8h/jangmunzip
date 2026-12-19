@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use crate::filename::recover_filename;
+use crate::motw;
 use crate::{
     alz_egg, canonical_entry_key, cleanup_created, create_new_file, create_unique_dir,
     enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats, publish_no_overwrite, shell,
@@ -701,10 +702,18 @@ pub fn extract_archive_with_policy(
     policy: OverwritePolicy,
     progress: ProgressFn,
 ) -> Result<Vec<PathBuf>> {
-    if let Some(joined) = join_split_volumes(path)? {
-        return extract_archive_inner(&joined.path, dest, selected, password, policy, progress);
+    // Read the Mark of the Web from the original archive before any
+    // split-volume join (the joined temp file carries no stamp).
+    let zone = motw::archive_zone_id(path);
+    let extracted = if let Some(joined) = join_split_volumes(path)? {
+        extract_archive_inner(&joined.path, dest, selected, password, policy, progress)?
+    } else {
+        extract_archive_inner(path, dest, selected, password, policy, progress)?
+    };
+    if let Some(zone) = zone {
+        motw::propagate_zone(zone, &extracted);
     }
-    extract_archive_inner(path, dest, selected, password, policy, progress)
+    Ok(extracted)
 }
 
 fn extract_archive_inner(
@@ -1361,6 +1370,9 @@ pub fn smart_extract_with_password(
         })();
         let _ = std::fs::remove_dir_all(&tmp);
         let files = result?;
+        // Rename keeps ADS, but the cross-device copy fallback does
+        // not; re-apply the stamp at the final paths (idempotent).
+        motw::propagate_from_archive(path, &files);
         return Ok((parent.join(to), files, warnings));
     }
     let files = extract_archive_with_password(path, &dest, None, password, progress)?;

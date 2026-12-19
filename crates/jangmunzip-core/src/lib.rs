@@ -3,6 +3,7 @@
 
 pub mod archive_ops;
 pub mod filename;
+pub mod motw;
 
 /// ALZ/EGG extraction (B2 lane).
 pub use jangmunzip_alz_egg as alz_egg;
