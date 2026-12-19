@@ -1,0 +1,1123 @@
+//! 장문집 앱: UI A안 + core 연결.
+//! 파일 열기→목록, 알아서 풀기, 선택 풀기, 폴더 압축(ZIP/7Z),
+//! 진행률(스레드+취소), 오류 표시. 파일 대화상자는 dialog 모듈(무의존).
+
+mod dialog;
+
+slint::include_modules!();
+
+use jangmunzip_core::archive_ops::{
+    collect_inputs, create_archive, create_archive_with_options, detect_format,
+    extract_archive_with_policy, find_conflicts, is_archive,
+    list_archive, smart_extract, smart_extract_with_password, verify_password, ArchiveListing,
+    CreateFormat, CreateOptions, OverwritePolicy, Progress,
+};
+use jangmunzip_core::ArchiveInput;
+use slint::{Color, Model, ModelRc, SharedString, VecModel};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+pub const SCREEN_EMPTY: i32 = 0;
+pub const SCREEN_LIST: i32 = 1;
+pub const SCREEN_COMPRESS: i32 = 2;
+pub const SCREEN_PROGRESS: i32 = 3;
+pub const SCREEN_ABOUT: i32 = 4;
+pub const SCREEN_PASSWORD: i32 = 5;
+pub const SCREEN_CONFLICT: i32 = 6;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PendingExtract {
+    All,
+    Selected,
+}
+
+/// Work waiting on the overwrite dialog (screen 6).
+enum PendingConflict {
+    ExtractSelected { dest: PathBuf },
+    Compress,
+}
+
+#[derive(Default)]
+struct State {
+    archive_path: Option<PathBuf>,
+    listing: Option<ArchiveListing>,
+    selected: HashSet<String>,
+    search: String,
+    compress_sources: Vec<PathBuf>,
+    pending_conflict: Option<PendingConflict>,
+    conflict_return_screen: i32,
+    prev_screen: i32,
+    /// Session-only password for the currently open archive.
+    /// Never persisted; cleared when another archive opens.
+    password: Option<String>,
+    pending_extract: Option<PendingExtract>,
+}
+
+type SharedState = Rc<RefCell<State>>;
+
+fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut v = bytes as f64;
+    let mut u = 0;
+    while v >= 1024.0 && u < UNITS.len() - 1 {
+        v /= 1024.0;
+        u += 1;
+    }
+    if u == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{v:.1} {}", UNITS[u])
+    }
+}
+
+fn kind_icon(name: &str, is_dir: bool) -> (&'static str, (u8, u8, u8)) {
+    if is_dir {
+        return ("▸", (0xd9, 0xa4, 0x41));
+    }
+    let lower = name.to_lowercase();
+    let ext = lower.rsplit('.').next().unwrap_or("");
+    match ext {
+        "hwp" | "hwpx" => ("한", (0x2f, 0x6f, 0xb2)),
+        "ppt" | "pptx" => ("P", (0xd2, 0x69, 0x1e)),
+        "xls" | "xlsx" | "csv" => ("X", (0x2e, 0x7d, 0x4f)),
+        "doc" | "docx" | "pdf" => ("W", (0x2b, 0x57, 0x9e)),
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" => ("▦", (0x7c, 0x5c, 0xbf)),
+        "zip" | "7z" | "alz" | "egg" | "rar" | "tar" | "gz" | "iso" => ("▣", (0xb3, 0x38, 0x2c)),
+        "mp3" | "wav" | "flac" => ("♪", (0xc2, 0x18, 0x5b)),
+        "mp4" | "mkv" | "avi" | "mov" => ("▶", (0x5e, 0x35, 0xb1)),
+        "exe" | "dll" | "msi" => ("⚙", (0x45, 0x5a, 0x64)),
+        _ => ("≡", (0x8a, 0x8f, 0x98)),
+    }
+}
+
+fn refresh_entries(ui: &MainWindow, state: &SharedState) {
+    let st = state.borrow();
+    let Some(listing) = &st.listing else { return };
+    let needle = st.search.to_lowercase();
+    let rows: Vec<Entry> = listing
+        .entries
+        .iter()
+        .filter(|e| needle.is_empty() || e.name.to_lowercase().contains(&needle))
+        .map(|e| {
+            let (kind, rgb) = kind_icon(&e.name, e.is_dir);
+            Entry {
+                name: e.name.clone().into(),
+                size: if e.is_dir {
+                    "-".into()
+                } else {
+                    human_size(e.size).into()
+                },
+                packed: e
+                    .packed_size
+                    .map(|p| human_size(p).into())
+                    .unwrap_or_else(|| "-".into()),
+                modified: e.modified.clone().into(),
+                kind: kind.into(),
+                kind_color: Color::from_rgb_u8(rgb.0, rgb.1, rgb.2),
+                selected: st.selected.contains(&e.name),
+                is_dir: e.is_dir,
+            }
+        })
+        .collect();
+    let total = listing.entries.len();
+    let shown = rows.len();
+    ui.set_entries(ModelRc::from(Rc::new(VecModel::from(rows))));
+    ui.set_status_left(
+        format!(
+            "선택 {}개 · 전체 {total}개{}",
+            st.selected.len(),
+            if shown != total {
+                format!(" · 표시 {shown}개")
+            } else {
+                String::new()
+            }
+        )
+        .into(),
+    );
+}
+
+fn show_error(ui: &MainWindow, msg: &str) {
+    ui.set_status_right(format!("오류: {msg}").into());
+    eprintln!("jangmunzip: {msg}");
+}
+
+fn open_archive(ui: &MainWindow, state: &SharedState, path: PathBuf) {
+    match list_archive(&path) {
+        Ok(listing) => {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            ui.set_archive_name(name.into());
+            ui.set_archive_summary(
+                format!(
+                    "· {} · {}개 항목 · {}",
+                    listing.format.label(),
+                    listing.entries.len(),
+                    human_size(listing.total_size)
+                )
+                .into(),
+            );
+            ui.set_archive_badge(
+                if !listing.warnings.is_empty() {
+                    "경고".into()
+                } else if listing.encrypted {
+                    "암호 걸림".into()
+                } else if listing.split {
+                    "분할 압축".into()
+                } else {
+                    "".into()
+                },
+            );
+            if listing.warnings.is_empty() {
+                ui.set_status_right("목록 읽기 완료".into());
+            } else {
+                // H1: 폭탄 경고를 화면에 표시한다.
+                ui.set_status_right(format!("경고: {}", listing.warnings.join(" / ")).into());
+            }
+            {
+                let mut st = state.borrow_mut();
+                st.archive_path = Some(path);
+                st.listing = Some(listing);
+                st.selected.clear();
+                st.search.clear();
+                st.password = None;
+                st.pending_extract = None;
+            }
+            ui.set_search_text("".into());
+            refresh_entries(ui, state);
+            ui.set_screen(SCREEN_LIST);
+        }
+        Err(e) => show_error(ui, &e.to_string()),
+    }
+}
+
+fn setup_compress(ui: &MainWindow, state: &SharedState, source: PathBuf) {
+    setup_compress_multi(ui, state, vec![source]);
+}
+
+fn setup_compress_multi(ui: &MainWindow, state: &SharedState, sources: Vec<PathBuf>) {
+    let first_name = sources
+        .first()
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "archive".into());
+    let total: u64 = sources
+        .iter()
+        .filter_map(|src| collect_inputs(src).ok())
+        .flatten()
+        .map(|i| std::fs::metadata(&i.source).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let label = if sources.len() > 1 {
+        format!("{first_name} 외 {}개 · {}", sources.len() - 1, human_size(total))
+    } else {
+        format!("{first_name} · {}", human_size(total))
+    };
+    ui.set_opt_source(label.into());
+    ui.set_opt_name(format!("{first_name}.zip").into());
+    ui.set_opt_password(false);
+    ui.set_opt_password_text("".into());
+    ui.set_opt_password_confirm("".into());
+    state.borrow_mut().compress_sources = sources;
+    ui.set_screen(SCREEN_COMPRESS);
+}
+
+/// Inputs for one or more dropped/picked sources. A single source
+/// keeps collect_inputs naming; multiple sources are stored under
+/// each source's own name (files) or folder name (folders, already
+/// prefixed by collect_inputs).
+fn collect_multi(sources: &[PathBuf]) -> Result<Vec<ArchiveInput>, String> {
+    let mut inputs = Vec::new();
+    for src in sources {
+        let mut part = collect_inputs(src).map_err(|e| e.to_string())?;
+        if sources.len() > 1 && src.is_file() {
+            // collect_inputs stores a lone file under its file name;
+            // that is already the right archive name.
+        }
+        inputs.append(&mut part);
+    }
+    // Duplicate archive names from different folders: keep first,
+    // rename later ones with a numeric suffix instead of failing.
+    let mut seen: HashSet<String> = HashSet::new();
+    for input in &mut inputs {
+        if !seen.insert(input.name.clone()) {
+            let (stem, ext) = match input.name.rfind('.') {
+                Some(i) if i > 0 => (input.name[..i].to_string(), input.name[i..].to_string()),
+                _ => (input.name.clone(), String::new()),
+            };
+            let mut n = 2;
+            loop {
+                let candidate = format!("{stem} ({n}){ext}");
+                if seen.insert(candidate.clone()) {
+                    input.name = candidate;
+                    break;
+                }
+                n += 1;
+            }
+        }
+    }
+    Ok(inputs)
+}
+
+/// Dropped paths: one archive opens, anything else goes to compress.
+fn open_dropped(ui: &MainWindow, state: &SharedState, paths: Vec<PathBuf>) {
+    let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+    match existing.len() {
+        0 => show_error(ui, "놓은 파일을 찾을 수 없습니다"),
+        1 => open_path(ui, state, existing.into_iter().next().unwrap()),
+        _ => {
+            if existing.iter().all(|p| p.is_file() && is_archive(p)) {
+                open_archive(ui, state, existing.into_iter().next().unwrap());
+                ui.set_status_right("압축 파일은 한 번에 하나씩 엽니다".into());
+            } else {
+                setup_compress_multi(ui, state, existing);
+            }
+        }
+    }
+}
+
+fn open_path(ui: &MainWindow, state: &SharedState, path: PathBuf) {
+    if path.is_dir() {
+        setup_compress(ui, state, path);
+    } else if is_archive(&path) {
+        open_archive(ui, state, path);
+    } else if path.is_file() {
+        setup_compress(ui, state, path);
+    } else {
+        show_error(ui, "파일을 찾을 수 없습니다");
+    }
+}
+
+/// Run a job on a worker thread with progress + cancel wired to the UI.
+/// `job` receives a progress callback (false = cancelled) and returns a
+/// completion message. `done_screen` is shown on success/failure unless
+/// the user already navigated away (background mode).
+fn run_job<F>(
+    ui: &MainWindow,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    title: &str,
+    done_screen: i32,
+    job: F,
+) where
+    F: FnOnce(&mut dyn FnMut(&Progress) -> bool) -> Result<String, String> + Send + 'static,
+{
+    if busy.swap(true, Ordering::SeqCst) {
+        show_error(ui, "이미 작업 중입니다");
+        return;
+    }
+    cancel.store(false, Ordering::SeqCst);
+    ui.set_progress_title(title.into());
+    ui.set_progress_fraction(0.0);
+    ui.set_progress_file("".into());
+    ui.set_progress_meta_left("".into());
+    ui.set_progress_meta_right("".into());
+    ui.set_screen(SCREEN_PROGRESS);
+
+    let weak = ui.as_weak();
+    let cancel_flag = Arc::clone(cancel);
+    let busy_flag = Arc::clone(busy);
+    std::thread::spawn(move || {
+        let started = std::time::Instant::now();
+        let mut last = std::time::Instant::now() - std::time::Duration::from_millis(200);
+        let mut cb = |prog: &Progress| -> bool {
+            if cancel_flag.load(Ordering::SeqCst) {
+                return false;
+            }
+            if last.elapsed() < std::time::Duration::from_millis(80) && prog.fraction() < 1.0 {
+                return true;
+            }
+            last = std::time::Instant::now();
+            let weak = weak.clone();
+            let (frac, file, done, total, entries_done, entries_total) = (
+                prog.fraction(),
+                prog.current_file.clone(),
+                prog.done_bytes,
+                prog.total_bytes,
+                prog.done_entries,
+                prog.total_entries,
+            );
+            let elapsed = started.elapsed().as_secs_f64();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ui) = weak.upgrade() {
+                    if ui.get_screen() == SCREEN_PROGRESS {
+                        ui.set_progress_fraction(frac);
+                        ui.set_progress_file(file.into());
+                        ui.set_progress_meta_left(
+                            format!("{} / {}", human_size(done), human_size(total)).into(),
+                        );
+                        let speed = if elapsed > 0.1 {
+                            format!("{}/s · ", human_size((done as f64 / elapsed) as u64))
+                        } else {
+                            String::new()
+                        };
+                        ui.set_progress_meta_right(
+                            format!("{speed}{entries_done}/{entries_total}개").into(),
+                        );
+                    }
+                }
+            });
+            true
+        };
+        let result = job(&mut cb);
+        busy_flag.store(false, Ordering::SeqCst);
+        let weak2 = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak2.upgrade() {
+                match &result {
+                    Ok(msg) => ui.set_status_right(msg.clone().into()),
+                    Err(msg) => show_error(&ui, msg),
+                }
+                if ui.get_screen() == SCREEN_PROGRESS {
+                    ui.set_screen(done_screen);
+                }
+            }
+        });
+    });
+}
+
+/// If the open archive is encrypted and no password is stored yet,
+/// show the password screen and remember what to run after submit.
+fn password_gate(ui: &MainWindow, state: &SharedState, pending: PendingExtract) -> bool {
+    let needs = {
+        let st = state.borrow();
+        st.listing.as_ref().map(|l| l.encrypted).unwrap_or(false) && st.password.is_none()
+    };
+    if needs {
+        state.borrow_mut().pending_extract = Some(pending);
+        ui.set_password_text("".into());
+        ui.set_password_error("".into());
+        ui.set_screen(SCREEN_PASSWORD);
+        true
+    } else {
+        false
+    }
+}
+
+fn start_extract_all(
+    ui: &MainWindow,
+    state: &SharedState,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+) {
+    let Some(path) = state.borrow().archive_path.clone() else {
+        show_error(ui, "먼저 압축 파일을 여세요");
+        return;
+    };
+    if password_gate(ui, state, PendingExtract::All) {
+        return;
+    }
+    let password = state.borrow().password.clone();
+    run_job(ui, busy, cancel, "알아서 푸는 중", SCREEN_LIST, move |cb| {
+        smart_extract_with_password(&path, password.as_deref(), cb)
+            .map(|(dest, files, warnings)| {
+                let warn = if warnings.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (경고: {})", warnings.join(" / "))
+                };
+                format!("{}개 파일을 {}에 풀었습니다{warn}", files.len(), dest.display())
+            })
+            .map_err(|e| e.to_string())
+    });
+}
+
+fn start_extract_selected(
+    ui: &MainWindow,
+    state: &SharedState,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+) {
+    let (path, selected) = {
+        let st = state.borrow();
+        (
+            st.archive_path.clone(),
+            st.selected.iter().cloned().collect::<Vec<_>>(),
+        )
+    };
+    let Some(path) = path else {
+        show_error(ui, "먼저 압축 파일을 여세요");
+        return;
+    };
+    if selected.is_empty() {
+        show_error(ui, "풀 항목을 먼저 선택하세요");
+        return;
+    }
+    if password_gate(ui, state, PendingExtract::Selected) {
+        return;
+    }
+    let parent = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let stem = jangmunzip_core::shell::extract_smart::archive_stem(
+        &path.file_name().unwrap_or_default().to_string_lossy(),
+    );
+    let dest = parent.join(&stem);
+    // Overwrite dialog: pre-scan conflicts before writing anything.
+    match find_conflicts(&path, &dest, Some(&selected)) {
+        Ok(conflicts) if !conflicts.is_empty() => {
+            let shown: Vec<&str> = conflicts.iter().take(5).map(|c| c.as_str()).collect();
+            ui.set_conflict_title(
+                format!("이미 있는 파일 {}개", conflicts.len()).into(),
+            );
+            ui.set_conflict_detail(
+                format!(
+                    "{} 폴더에 같은 이름이 있습니다:\n{}{}\n\n덮어쓰면 기존 파일이 교체됩니다. 기본값은 취소입니다.",
+                    dest.display(),
+                    shown.join("\n"),
+                    if conflicts.len() > 5 {
+                        format!("\n외 {}개", conflicts.len() - 5)
+                    } else {
+                        String::new()
+                    }
+                )
+                .into(),
+            );
+            {
+                let mut st = state.borrow_mut();
+                st.pending_conflict = Some(PendingConflict::ExtractSelected { dest });
+                st.conflict_return_screen = SCREEN_LIST;
+            }
+            ui.set_screen(SCREEN_CONFLICT);
+        }
+        Ok(_) => run_extract_selected(ui, state, busy, cancel, dest, OverwritePolicy::Refuse),
+        Err(e) => show_error(ui, &e.to_string()),
+    }
+}
+
+fn run_extract_selected(
+    ui: &MainWindow,
+    state: &SharedState,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    dest: PathBuf,
+    policy: OverwritePolicy,
+) {
+    let (path, selected) = {
+        let st = state.borrow();
+        (
+            st.archive_path.clone(),
+            st.selected.iter().cloned().collect::<Vec<_>>(),
+        )
+    };
+    let Some(path) = path else { return };
+    let password = state.borrow().password.clone();
+    run_job(ui, busy, cancel, "선택한 항목 푸는 중", SCREEN_LIST, move |cb| {
+        extract_archive_with_policy(&path, &dest, Some(&selected), password.as_deref(), policy, cb)
+            .map(|files| format!("{}개 파일을 {}에 풀었습니다", files.len(), dest.display()))
+            .map_err(|e| e.to_string())
+    });
+}
+
+/// Compress start, reading options from the UI properties.
+/// `force_overwrite` is set after the user picks 덮어쓰기 in the
+/// conflict dialog; existing outputs are removed first (regular
+/// files only, never symlinks or directories).
+fn start_compress(
+    ui: &MainWindow,
+    state: &SharedState,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+    force_overwrite: bool,
+) {
+    let name = ui.get_opt_name();
+    let format = ui.get_opt_format();
+    let level = ui.get_opt_level();
+    let split = ui.get_opt_split();
+    let password_on = ui.get_opt_password();
+    let pw_text = ui.get_opt_password_text();
+    let pw_confirm = ui.get_opt_password_confirm();
+    // 분할 크기 단계: 0=안 함, 1=100MB, 2=1GB (MiB 기준).
+    let split_size = match split {
+        1 => Some(100 * 1024 * 1024),
+        2 => Some(1024 * 1024 * 1024),
+        _ => None,
+    };
+    let password = if password_on {
+        if format != 1 {
+            show_error(ui, "암호 압축은 7Z AES-256만 지원합니다. 형식을 7Z로 바꿔 주세요");
+            return;
+        }
+        if pw_text.is_empty() {
+            show_error(ui, "비밀번호를 입력해 주세요");
+            return;
+        }
+        if pw_text != pw_confirm {
+            show_error(ui, "비밀번호 확인이 일치하지 않습니다");
+            return;
+        }
+        Some(pw_text.to_string())
+    } else {
+        None
+    };
+    ui.set_opt_password_text("".into());
+    ui.set_opt_password_confirm("".into());
+    let sources = state.borrow().compress_sources.clone();
+    let Some(first_source) = sources.first().cloned() else {
+        show_error(ui, "압축할 대상이 없습니다");
+        return;
+    };
+    let fmt = if format == 1 {
+        CreateFormat::SevenZ
+    } else {
+        CreateFormat::Zip
+    };
+    let ext = if format == 1 { "7z" } else { "zip" };
+    let mut out_name = name.to_string();
+    if !out_name.to_lowercase().ends_with(&format!(".{ext}")) {
+        out_name = format!("{out_name}.{ext}");
+    }
+    // M7: 출력 이름 정제 (경로 탈출·ADS·예약어 차단).
+    if let Err(e) = jangmunzip_core::validate_output_name(&out_name) {
+        show_error(ui, &format!("출력 이름을 쓸 수 없습니다: {e}"));
+        return;
+    }
+    let parent = first_source
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let output = parent.join(&out_name);
+    let first_output = if split_size.is_some() {
+        let mut os = output.as_os_str().to_owned();
+        os.push(".001");
+        PathBuf::from(os)
+    } else {
+        output.clone()
+    };
+    if first_output.symlink_metadata().is_ok() {
+        if force_overwrite {
+            // Remove existing output volumes (regular files only).
+            let mut removed = true;
+            for cand in [&output, &first_output] {
+                if let Ok(md) = cand.symlink_metadata() {
+                    if md.file_type().is_symlink() || md.is_dir() {
+                        removed = false;
+                    } else if std::fs::remove_file(cand).is_err() {
+                        removed = false;
+                    }
+                }
+            }
+            if split_size.is_some() {
+                for n in 2..=999 {
+                    let mut os = output.as_os_str().to_owned();
+                    os.push(format!(".{n:03}"));
+                    let vol = PathBuf::from(os);
+                    match vol.symlink_metadata() {
+                        Ok(md) if !md.file_type().is_symlink() && !md.is_dir() => {
+                            let _ = std::fs::remove_file(&vol);
+                        }
+                        _ => break,
+                    }
+                }
+            }
+            if !removed {
+                show_error(ui, "기존 파일을 지울 수 없습니다");
+                return;
+            }
+        } else {
+            ui.set_conflict_title("같은 이름의 파일이 이미 있습니다".into());
+            ui.set_conflict_detail(
+                format!(
+                    "{}\n\n덮어쓰면 기존 파일이 교체됩니다. 건너뛰면 압축하지 않습니다. 기본값은 취소입니다.",
+                    first_output.display()
+                )
+                .into(),
+            );
+            {
+                let mut st = state.borrow_mut();
+                st.pending_conflict = Some(PendingConflict::Compress);
+                st.conflict_return_screen = SCREEN_COMPRESS;
+            }
+            ui.set_screen(SCREEN_CONFLICT);
+            return;
+        }
+    }
+    run_job(ui, busy, cancel, "압축하는 중", SCREEN_LIST, move |cb| {
+        let inputs = collect_multi(&sources)?;
+        if inputs.is_empty() {
+            return Err("압축할 파일이 없습니다".into());
+        }
+        let options = CreateOptions {
+            split_size,
+            password,
+        };
+        create_archive_with_options(&inputs, &output, fmt, level, &options, cb)
+            .map(|files| {
+                if files.len() > 1 {
+                    format!(
+                        "{} 외 {}개 볼륨으로 만들었습니다",
+                        files[0].display(),
+                        files.len() - 1
+                    )
+                } else {
+                    format!("{} 만들었습니다", output.display())
+                }
+            })
+            .map_err(|e| e.to_string())
+    });
+}
+
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|a| a == "--selftest") {
+        return selftest();
+    }
+    // Headless helpers (also what the Explorer menu invokes).
+    if let Some(pos) = args.iter().position(|a| a == "--list") {
+        let path = PathBuf::from(args.get(pos + 1).ok_or("--list <archive>")?);
+        let listing = list_archive(&path).map_err(|e| e.to_string())?;
+        println!("format={} entries={}", listing.format.label(), listing.entries.len());
+        for e in &listing.entries {
+            println!("{}\t{}\t{}", e.size, e.packed_size.unwrap_or(0), e.name);
+        }
+        return Ok(());
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--smart-extract") {
+        let path = PathBuf::from(args.get(pos + 1).ok_or("--smart-extract <archive>")?);
+        let password = args
+            .iter()
+            .position(|a| a == "--password")
+            .and_then(|i| args.get(i + 1))
+            .map(|s| s.as_str());
+        let (dest, files, warnings) = smart_extract_with_password(&path, password, &mut |_| true)
+            .map_err(|e| e.to_string())?;
+        for w in &warnings {
+            println!("warning: {w}");
+        }
+        println!("extracted {} files to {}", files.len(), dest.display());
+        return Ok(());
+    }
+
+    let ui = MainWindow::new()?;
+    ui.set_version(env!("CARGO_PKG_VERSION").into());
+    ui.set_screen(SCREEN_EMPTY);
+    let state: SharedState = Rc::new(RefCell::new(State::default()));
+    let cancel = Arc::new(AtomicBool::new(false));
+
+    let busy = Arc::new(AtomicBool::new(false));
+
+    macro_rules! handler {
+        ($on:ident, $body:expr) => {{
+            let weak = ui.as_weak();
+            let state = Rc::clone(&state);
+            let cancel = Arc::clone(&cancel);
+            ui.$on(move |arg| {
+                let _ = &cancel;
+                if let Some(ui) = weak.upgrade() {
+                    let f: &dyn Fn(&MainWindow, &SharedState, &Arc<AtomicBool>, _) = &$body;
+                    f(&ui, &state, &cancel, arg);
+                }
+            });
+        }};
+    }
+
+    // No-arg callbacks need separate wiring (macro above is for 1-arg).
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_open_file_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                match dialog::pick_file() {
+                    Some(path) => open_path(&ui, &state, path),
+                    None => show_error(
+                        &ui,
+                        "파일 선택 창을 열 수 없습니다. 파일을 끌어다 놓거나 인자로 넘겨 주세요",
+                    ),
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_compress_folder_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                match dialog::pick_folder() {
+                    Some(path) => setup_compress(&ui, &state, path),
+                    None => show_error(
+                        &ui,
+                        "폴더 선택 창을 열 수 없습니다. 폴더를 끌어다 놓아 주세요",
+                    ),
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_compress_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                if let Some(path) = state.borrow().archive_path.clone() {
+                    // Re-compress the archive's folder contents is not
+                    // meaningful; compress selected entries' archive file
+                    // itself is also odd. Ask for a folder instead.
+                    let _ = path;
+                }
+                match dialog::pick_folder() {
+                    Some(path) => setup_compress(&ui, &state, path),
+                    None => show_error(&ui, "압축할 폴더를 선택해 주세요"),
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
+        ui.on_extract_all_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                start_extract_all(&ui, &state, &busy, &cancel);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
+        ui.on_extract_selected_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                start_extract_selected(&ui, &state, &busy, &cancel);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
+        ui.on_password_submit(move |pw| {
+            if let Some(ui) = weak.upgrade() {
+                let pw = pw.to_string();
+                let Some(path) = state.borrow().archive_path.clone() else {
+                    ui.set_screen(SCREEN_LIST);
+                    return;
+                };
+                match verify_password(&path, &pw) {
+                    Ok(_) => {
+                        let pending = {
+                            let mut st = state.borrow_mut();
+                            st.password = Some(pw);
+                            st.pending_extract.take()
+                        };
+                        ui.set_password_text("".into());
+                        ui.set_password_error("".into());
+                        ui.set_screen(SCREEN_LIST);
+                        match pending {
+                            Some(PendingExtract::All) => {
+                                start_extract_all(&ui, &state, &busy, &cancel)
+                            }
+                            Some(PendingExtract::Selected) => {
+                                start_extract_selected(&ui, &state, &busy, &cancel)
+                            }
+                            None => {}
+                        }
+                    }
+                    Err(e) => {
+                        ui.set_password_error(e.to_string().into());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_password_cancel(move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().pending_extract = None;
+                ui.set_password_text("".into());
+                ui.set_password_error("".into());
+                ui.set_screen(SCREEN_LIST);
+            }
+        });
+    }
+    handler!(on_entry_toggled, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
+        let entries = ui.get_entries();
+        if let Some(row) = entries.row_data(index as usize) {
+            let name = row.name.to_string();
+            let mut st = state.borrow_mut();
+            if !st.selected.remove(&name) {
+                st.selected.insert(name);
+            }
+            drop(st);
+            refresh_entries(ui, state);
+        }
+    });
+    handler!(on_entry_activated, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
+        let entries = ui.get_entries();
+        if let Some(row) = entries.row_data(index as usize) {
+            if row.is_dir {
+                let prefix = row.name.to_string();
+                state.borrow_mut().search = prefix.clone();
+                ui.set_search_text(prefix.into());
+                refresh_entries(ui, state);
+            } else {
+                ui.set_status_right(
+                    format!("{} · {}", row.name, row.size).into(),
+                );
+            }
+        }
+    });
+    handler!(on_search_changed, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, text: SharedString| {
+        state.borrow_mut().search = text.to_string();
+        refresh_entries(ui, state);
+    });
+    // OS file drop: backend dispatches cumulative path lists (one
+    // winit event per file, no end marker), so debounce 200ms and
+    // process the final batch once.
+    ui.on_can_drop_files(|data| data.has_file_paths());
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let pending: Rc<RefCell<Vec<PathBuf>>> = Rc::new(RefCell::new(Vec::new()));
+        let timer = Rc::new(slint::Timer::default());
+        ui.on_dropped_files_data(move |data| {
+            let paths: Vec<PathBuf> = data
+                .file_paths()
+                .map(|it| it.map(|p| p.to_path_buf()).collect())
+                .unwrap_or_default();
+            if paths.is_empty() {
+                return;
+            }
+            *pending.borrow_mut() = paths;
+            let weak = weak.clone();
+            let state = Rc::clone(&state);
+            let pending = Rc::clone(&pending);
+            timer.start(
+                slint::TimerMode::SingleShot,
+                std::time::Duration::from_millis(200),
+                move || {
+                    let batch = std::mem::take(&mut *pending.borrow_mut());
+                    if let Some(ui) = weak.upgrade() {
+                        if !batch.is_empty() {
+                            open_dropped(&ui, &state, batch);
+                        }
+                    }
+                },
+            );
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
+        ui.on_conflict_choice(move |choice| {
+            if let Some(ui) = weak.upgrade() {
+                let (pending, return_screen) = {
+                    let mut st = state.borrow_mut();
+                    (st.pending_conflict.take(), st.conflict_return_screen)
+                };
+                // Default (0 = 취소) and any unknown value: do nothing.
+                match (pending, choice) {
+                    (Some(PendingConflict::ExtractSelected { dest }), 1) => {
+                        ui.set_screen(SCREEN_LIST);
+                        run_extract_selected(
+                            &ui,
+                            &state,
+                            &busy,
+                            &cancel,
+                            dest,
+                            OverwritePolicy::Overwrite,
+                        );
+                    }
+                    (Some(PendingConflict::ExtractSelected { dest }), 2) => {
+                        ui.set_screen(SCREEN_LIST);
+                        run_extract_selected(
+                            &ui,
+                            &state,
+                            &busy,
+                            &cancel,
+                            dest,
+                            OverwritePolicy::Skip,
+                        );
+                    }
+                    (Some(PendingConflict::Compress), 1) => {
+                        ui.set_screen(SCREEN_COMPRESS);
+                        start_compress(&ui, &state, &busy, &cancel, true);
+                    }
+                    (Some(PendingConflict::Compress), 2) => {
+                        ui.set_screen(SCREEN_COMPRESS);
+                        ui.set_status_right("기존 파일이 있어 압축을 건너뛰었습니다".into());
+                    }
+                    _ => {
+                        ui.set_screen(return_screen);
+                        ui.set_status_right("취소했습니다".into());
+                    }
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
+        ui.on_compress_start(move |_name, _format, _level, _split, _pw, _pw_text, _pw_confirm| {
+            if let Some(ui) = weak.upgrade() {
+                start_compress(&ui, &state, &busy, &cancel, false);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        ui.on_cancel_clicked(move || {
+            cancel.store(true, Ordering::SeqCst);
+            if let Some(ui) = weak.upgrade() {
+                if ui.get_screen() == SCREEN_PROGRESS {
+                    ui.set_status_right("취소하는 중…".into());
+                } else {
+                    ui.set_screen(if state.borrow().listing.is_some() {
+                        SCREEN_LIST
+                    } else {
+                        SCREEN_EMPTY
+                    });
+                }
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_background_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_screen(if state.borrow().listing.is_some() {
+                    SCREEN_LIST
+                } else {
+                    SCREEN_EMPTY
+                });
+                ui.set_status_right("백그라운드에서 작업 중…".into());
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_about_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                state.borrow_mut().prev_screen = ui.get_screen();
+                ui.set_screen(SCREEN_ABOUT);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_close_dialog_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                let prev = state.borrow().prev_screen;
+                ui.set_screen(if prev == SCREEN_ABOUT {
+                    SCREEN_EMPTY
+                } else {
+                    prev
+                });
+            }
+        });
+    }
+
+    // Positional arg: open archive / folder (Explorer menu, drag target).
+    if let Some(first) = args.iter().find(|a| !a.starts_with("--")) {
+        open_path(&ui, &state, PathBuf::from(first));
+    }
+
+    ui.run()?;
+    Ok(())
+}
+
+fn selftest() -> Result<(), Box<dyn std::error::Error>> {
+    use jangmunzip_core::{sevenz_ops, zip_ops, ArchiveInput};
+
+    let dir = std::env::temp_dir().join(format!("jangmunzip-selftest-{}", std::process::id()));
+    let src = dir.join("src");
+    std::fs::create_dir_all(&src)?;
+    let payload: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();
+    let file = src.join("자료.bin");
+    std::fs::write(&file, &payload)?;
+    let inputs = vec![ArchiveInput::new("자료.bin", file)];
+
+    let zip_path = dir.join("test.zip");
+    zip_ops::create_zip(&inputs, &zip_path)?;
+    let zip_out = dir.join("zip-out");
+    zip_ops::extract_zip(&zip_path, &zip_out)?;
+    assert_eq!(std::fs::read(zip_out.join("자료.bin"))?, payload);
+    println!("zip roundtrip OK");
+
+    let sevenz_path = dir.join("test.7z");
+    sevenz_ops::create_7z(&inputs, &sevenz_path)?;
+    let sevenz_out = dir.join("7z-out");
+    sevenz_ops::extract_7z(&sevenz_path, &sevenz_out)?;
+    assert_eq!(std::fs::read(sevenz_out.join("자료.bin"))?, payload);
+    println!("7z roundtrip OK");
+
+    use jangmunzip_core::{alz_egg, formats, shell};
+    const GZ: &[u8] = &[
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 237, 201, 193, 13, 0, 16, 12, 64, 209, 187, 41, 186,
+        154, 3, 66, 40, 209, 186, 152, 222, 28, 146, 255, 174, 175, 69, 45, 227, 232, 173, 75,
+        242, 220, 35, 186, 137, 165, 158, 61, 153, 135, 198, 113, 28, 199, 113, 28, 199, 113,
+        159, 223, 3, 93, 248, 101, 194, 240, 10, 0, 0,
+    ];
+    let gz_out = dir.join("formats-out.txt");
+    let n = formats::extract_gz(GZ, &gz_out, Some(GZ.len() as u64), &formats::Limits::default())
+        .map_err(|e| e.to_string())?;
+    assert_eq!(n, 2800);
+    assert!(formats::safe_join(&dir, "../evil.txt").is_err());
+    println!("formats gz OK");
+
+    assert!(alz_egg::Archive::parse_alz(b"not an archive").is_err());
+    assert!(alz_egg::Archive::parse_egg(&[b"not an archive"]).is_err());
+    println!("alz-egg parse-reject OK");
+
+    let info = shell::extract_smart::ArchiveInfo {
+        archive_file_name: "자료.zip".to_string(),
+        entries: vec![shell::extract_smart::EntryInfo::file("문서.txt", 10)],
+        compressed_size: 100,
+        encrypted: false,
+        split: shell::extract_smart::SplitInfo::NotSplit,
+    };
+    let plan = shell::extract_smart::plan(&info, &[], &shell::extract_smart::Options::default())
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!plan.delete_source);
+    let ops = shell::registry_plan::plan_register(r"C:\Apps\jangmunzip.exe")
+        .map_err(|e| format!("{e:?}"))?;
+    assert!(!ops.is_empty());
+    println!("shell plan OK");
+
+    // App-connection paths: unified list/smart-extract/create with progress.
+    let listing = list_archive(&zip_path).map_err(|e| e.to_string())?;
+    assert_eq!(listing.entries.len(), 1);
+    assert_eq!(detect_format(&zip_path), Some(jangmunzip_core::archive_ops::Format::Zip));
+    let mut seen_progress = false;
+    let (dest, files, _) = smart_extract(&zip_path, &mut |p| {
+        seen_progress = true;
+        let _ = p.fraction();
+        true
+    })
+    .map_err(|e| e.to_string())?;
+    assert!(seen_progress);
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(dest.join("자료.bin"))?, payload);
+    let folder = dir.join("폴더");
+    std::fs::create_dir_all(folder.join("하위"))?;
+    std::fs::write(folder.join("하위/문서.txt"), b"hello")?;
+    let out7z = dir.join("폴더.7z");
+    let inputs = collect_inputs(&folder).map_err(|e| e.to_string())?;
+    create_archive(&inputs, &out7z, CreateFormat::SevenZ, 1, &mut |_| true)
+        .map_err(|e| e.to_string())?;
+    let listing7z = list_archive(&out7z).map_err(|e| e.to_string())?;
+    assert_eq!(listing7z.entries.len(), 1);
+    println!("archive_ops list/smart-extract/create OK");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    println!("selftest OK");
+    Ok(())
+}

@@ -1,0 +1,12 @@
+/target
+*.zip
+*.7z
+*.alz
+*.egg
+*.rar
+
+# Downloaded ALZ/EGG test fixtures (fixtures/fetch-fixtures.*)
+/crates/jangmunzip-alz-egg/tests/fixtures/
+
+# Generated app icon (tools/make-icon.py)
+/crates/jangmunzip-app/assets/*.ico

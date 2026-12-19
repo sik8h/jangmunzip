@@ -1,0 +1,246 @@
+//! Split-archive and password-archive roundtrips through the unified
+//! archive_ops API: create with options, then list/extract with the
+//! same library (the volumes must reassemble transparently).
+
+use jangmunzip_core::archive_ops::*;
+use jangmunzip_core::{ArchiveInput, Error};
+use sha2::{Digest, Sha256};
+use std::path::PathBuf;
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "jangmunzip-split-pw-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn sha256(data: &[u8]) -> String {
+    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Incompressible-ish payload so split volumes actually multiply.
+fn payload(seed: u8, len: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(len);
+    let mut x = seed as u32 | 1;
+    while out.len() < len {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        out.extend_from_slice(&x.to_le_bytes());
+    }
+    out.truncate(len);
+    out
+}
+
+fn make_inputs(dir: &PathBuf) -> (Vec<ArchiveInput>, Vec<u8>, Vec<u8>) {
+    let doc = "안녕하세요, 장문집입니다.\n".repeat(200).into_bytes();
+    let bin = payload(7, 60_000);
+    let src_doc = dir.join("문서.txt");
+    let src_bin = dir.join("자료.bin");
+    std::fs::write(&src_doc, &doc).unwrap();
+    std::fs::write(&src_bin, &bin).unwrap();
+    let inputs = vec![
+        ArchiveInput::new("자료/문서.txt", src_doc),
+        ArchiveInput::new("자료/자료.bin", src_bin),
+    ];
+    (inputs, doc, bin)
+}
+
+fn assert_extracted(dest: &PathBuf, doc: &[u8], bin: &[u8]) {
+    assert_eq!(
+        sha256(&std::fs::read(dest.join("자료/문서.txt")).unwrap()),
+        sha256(doc)
+    );
+    assert_eq!(
+        sha256(&std::fs::read(dest.join("자료/자료.bin")).unwrap()),
+        sha256(bin)
+    );
+}
+
+#[test]
+fn split_zip_roundtrip() {
+    let dir = tmp("split-zip");
+    let (inputs, doc, bin) = make_inputs(&dir);
+    let out = dir.join("자료.zip");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: None,
+    };
+    let volumes =
+        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
+            .unwrap();
+    assert!(volumes.len() >= 3, "volumes: {volumes:?}");
+    assert!(!out.exists(), "split archive has no unsplit file");
+    for (i, vol) in volumes.iter().enumerate() {
+        assert_eq!(
+            vol.file_name().unwrap().to_string_lossy(),
+            format!("자료.zip.{:03}", i + 1)
+        );
+        assert!(std::fs::metadata(vol).unwrap().len() <= 16 * 1024);
+    }
+
+    let listing = list_archive(&volumes[0]).unwrap();
+    assert_eq!(listing.format, Format::Zip);
+    assert!(listing.split);
+    assert_eq!(listing.entries.len(), 2);
+
+    let dest = dir.join("out");
+    let files = extract_archive(&volumes[0], &dest, None, &mut |_| true).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_extracted(&dest, &doc, &bin);
+
+    // Opening a later volume also reassembles from .001.
+    let dest2 = dir.join("out2");
+    extract_archive(&volumes[1], &dest2, None, &mut |_| true).unwrap();
+    assert_extracted(&dest2, &doc, &bin);
+}
+
+#[test]
+fn split_sevenz_roundtrip_and_smart_extract() {
+    let dir = tmp("split-7z");
+    let (inputs, doc, bin) = make_inputs(&dir);
+    let out = dir.join("자료.7z");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: None,
+    };
+    let volumes = create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::SevenZ,
+        0,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert!(volumes.len() >= 2, "volumes: {volumes:?}");
+    assert_eq!(
+        volumes[0].file_name().unwrap().to_string_lossy(),
+        "자료.7z.001"
+    );
+
+    let listing = list_archive(&volumes[0]).unwrap();
+    assert_eq!(listing.format, Format::SevenZ);
+    assert!(listing.split);
+
+    let (_dest, files, _) = smart_extract(&volumes[0], &mut |_| true).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_extracted(&dir, &doc, &bin);
+}
+
+#[test]
+fn split_missing_volume_and_no_overwrite() {
+    let dir = tmp("split-missing");
+    let (inputs, _, _) = make_inputs(&dir);
+    let out = dir.join("자료.zip");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: None,
+    };
+    let volumes =
+        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
+            .unwrap();
+    // Re-creating over existing volumes is refused, volumes preserved.
+    let before = std::fs::read(&volumes[0]).unwrap();
+    assert!(
+        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
+            .is_err()
+    );
+    assert_eq!(std::fs::read(&volumes[0]).unwrap(), before);
+
+    // Missing middle volume: list/extract fail before writing.
+    std::fs::remove_file(&volumes[1]).unwrap();
+    assert!(list_archive(&volumes[0]).is_err());
+    let dest = dir.join("out");
+    assert!(extract_archive(&volumes[0], &dest, None, &mut |_| true).is_err());
+    assert!(!dest.join("자료/문서.txt").exists());
+}
+
+#[test]
+fn password_sevenz_aes256_roundtrip() {
+    let dir = tmp("pw-7z");
+    let (inputs, doc, bin) = make_inputs(&dir);
+    let out = dir.join("비밀.7z");
+    let options = CreateOptions {
+        split_size: None,
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    let created =
+        create_archive_with_options(&inputs, &out, CreateFormat::SevenZ, 1, &options, &mut |_| true)
+            .unwrap();
+    assert_eq!(created, vec![out.clone()]);
+
+    let listing = list_archive(&out).unwrap();
+    assert!(listing.encrypted, "listing must flag encryption");
+
+    // No password: prompt signal, nothing written.
+    let dest = dir.join("none");
+    let err = extract_archive(&out, &dest, None, &mut |_| true).unwrap_err();
+    assert!(matches!(err, Error::PasswordRequired), "{err:?}");
+
+    // Wrong password: verify and extract both refuse.
+    assert!(verify_password(&out, "틀린비밀번호").is_err());
+    let dest = dir.join("wrong");
+    assert!(
+        extract_archive_with_password(&out, &dest, None, Some("틀린비밀번호"), &mut |_| true)
+            .is_err()
+    );
+    assert!(!dest.join("자료/문서.txt").exists());
+
+    // Correct password: verify + extract + hash match.
+    assert!(verify_password(&out, "비밀번호-1234!").unwrap());
+    let dest = dir.join("ok");
+    let files =
+        extract_archive_with_password(&out, &dest, None, Some("비밀번호-1234!"), &mut |_| true)
+            .unwrap();
+    assert_eq!(files.len(), 2);
+    assert_extracted(&dest, &doc, &bin);
+}
+
+#[test]
+fn password_zip_rejected_with_guidance() {
+    let dir = tmp("pw-zip-reject");
+    let (inputs, _, _) = make_inputs(&dir);
+    let out = dir.join("비밀.zip");
+    let options = CreateOptions {
+        split_size: None,
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    let err = create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::Zip,
+        1,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("7Z"), "{err}");
+    assert!(!out.exists());
+}
+
+#[test]
+fn split_and_password_sevenz_roundtrip() {
+    let dir = tmp("split-pw");
+    let (inputs, doc, bin) = make_inputs(&dir);
+    let out = dir.join("비밀자료.7z");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    let volumes =
+        create_archive_with_options(&inputs, &out, CreateFormat::SevenZ, 0, &options, &mut |_| true)
+            .unwrap();
+    assert!(volumes.len() >= 2);
+    let listing = list_archive(&volumes[0]).unwrap();
+    assert!(listing.split && listing.encrypted);
+    let dest = dir.join("out");
+    extract_archive_with_password(&volumes[0], &dest, None, Some("비밀번호-1234!"), &mut |_| {
+        true
+    })
+    .unwrap();
+    assert_extracted(&dest, &doc, &bin);
+}

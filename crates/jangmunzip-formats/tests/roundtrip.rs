@@ -1,0 +1,336 @@
+use jangmunzip_formats::*;
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+fn tmp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "jangmunzip-formats-{}-{name}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn assert_file_hash(path: &Path, expected: &[u8]) {
+    let got = std::fs::read(path).unwrap();
+    assert_eq!(hash(&got), hash(expected), "hash mismatch: {path:?}");
+}
+
+fn payload_text() -> Vec<u8> {
+    "장문집 해제 시험 문서입니다.\n".repeat(200).into_bytes()
+}
+
+fn payload_bin() -> Vec<u8> {
+    (0..300_000u32).map(|i| (i % 251) as u8).collect()
+}
+
+fn make_tar() -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        ("문서.txt", payload_text()),
+        ("하위/자료.bin", payload_bin()),
+        ("empty.dat", Vec::new()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data.as_slice()).unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+fn assert_tar_contents(dest: &Path) {
+    assert_file_hash(&dest.join("문서.txt"), &payload_text());
+    assert_file_hash(&dest.join("하위/자료.bin"), &payload_bin());
+    assert_file_hash(&dest.join("empty.dat"), &[]);
+}
+
+#[test]
+fn tar_roundtrip() {
+    let dir = tmp("tar");
+    let bytes = make_tar();
+    let report = extract_tar(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_eq!(report.entries.len(), 3);
+    assert_tar_contents(&dir);
+}
+
+#[test]
+fn tar_gz_roundtrip() {
+    let dir = tmp("targz");
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&make_tar()).unwrap();
+    let bytes = enc.finish().unwrap();
+    extract_tar_gz(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_tar_contents(&dir);
+}
+
+#[test]
+fn tar_bz2_roundtrip() {
+    let dir = tmp("tarbz2");
+    let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+    enc.write_all(&make_tar()).unwrap();
+    let bytes = enc.finish().unwrap();
+    extract_tar_bz2(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_tar_contents(&dir);
+}
+
+#[test]
+fn tar_xz_roundtrip() {
+    let dir = tmp("tarxz");
+    let mut enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(6)).unwrap();
+    enc.write_all(&make_tar()).unwrap();
+    let bytes = enc.finish().unwrap();
+    extract_tar_xz(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_tar_contents(&dir);
+}
+
+#[test]
+fn tar_zst_roundtrip() {
+    let dir = tmp("tarzst");
+    let bytes = zstd::encode_all(make_tar().as_slice(), 3).unwrap();
+    extract_tar_zst(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_tar_contents(&dir);
+}
+
+#[test]
+fn single_gz_bz2_xz_zst_roundtrip() {
+    let dir = tmp("single");
+    let data = payload_bin();
+
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&data).unwrap();
+    let bytes = enc.finish().unwrap();
+    let out = dir.join("a.bin");
+    extract_gz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_file_hash(&out, &data);
+
+    let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
+    enc.write_all(&data).unwrap();
+    let bytes = enc.finish().unwrap();
+    let out = dir.join("b.bin");
+    extract_bz2(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_file_hash(&out, &data);
+
+    let mut enc =
+        lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(6)).unwrap();
+    enc.write_all(&data).unwrap();
+    let bytes = enc.finish().unwrap();
+    let out = dir.join("c.bin");
+    extract_xz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_file_hash(&out, &data);
+
+    let bytes = zstd::encode_all(data.as_slice(), 3).unwrap();
+    let out = dir.join("d.bin");
+    extract_zst(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    assert_file_hash(&out, &data);
+}
+
+#[test]
+fn rar_roundtrip() {
+    // 샘플 생성은 dev-dependency의 write 기능으로만 한다(제품 API에는 없음).
+    let dir = tmp("rar");
+    let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50);
+    builder
+        .add_bytes("문서.txt".as_bytes().to_vec(), payload_text(), None, None)
+        .unwrap();
+    builder
+        .add_bytes("하위/자료.bin".as_bytes().to_vec(), payload_bin(), None, None)
+        .unwrap();
+    let archive_path = dir.join("sample.rar");
+    std::fs::write(&archive_path, builder.to_bytes().unwrap()).unwrap();
+    let dest = dir.join("out");
+    let report = extract_rar(&archive_path, &dest, None, &Limits::default()).unwrap();
+    assert_eq!(report.entries.len(), 2);
+    assert_file_hash(&dest.join("문서.txt"), &payload_text());
+    assert_file_hash(&dest.join("하위/자료.bin"), &payload_bin());
+}
+
+// ---------- ISO 샘플 직접 제작(최소 ISO9660) ----------
+
+fn dual32(v: u32) -> [u8; 8] {
+    let mut b = [0u8; 8];
+    b[..4].copy_from_slice(&v.to_le_bytes());
+    b[4..].copy_from_slice(&v.to_be_bytes());
+    b
+}
+
+fn dual16(v: u16) -> [u8; 4] {
+    let mut b = [0u8; 4];
+    b[..2].copy_from_slice(&v.to_le_bytes());
+    b[2..].copy_from_slice(&v.to_be_bytes());
+    b
+}
+
+fn dir_record(id: &[u8], block: u32, len: u32, is_dir: bool) -> Vec<u8> {
+    let rec_len = 33 + id.len() + if id.len() % 2 == 0 { 1 } else { 0 };
+    let mut r = vec![0u8; rec_len];
+    r[0] = rec_len as u8;
+    r[2..10].copy_from_slice(&dual32(block));
+    r[10..18].copy_from_slice(&dual32(len));
+    r[18..25].copy_from_slice(&[125, 1, 1, 0, 0, 0, 0]); // 2025-01-01
+    r[25] = if is_dir { 0x02 } else { 0x00 };
+    r[28..32].copy_from_slice(&dual16(1));
+    r[32] = id.len() as u8;
+    r[33..33 + id.len()].copy_from_slice(id);
+    r
+}
+
+fn make_iso() -> Vec<u8> {
+    const BLOCK: usize = 2048;
+    let total_sectors = 24u32;
+    let mut img = vec![0u8; total_sectors as usize * BLOCK];
+    let hello = payload_text()[..1500].to_vec();
+    let data = payload_bin();
+
+    // PVD (sector 16)
+    let pvd = 16 * BLOCK;
+    img[pvd] = 1;
+    img[pvd + 1..pvd + 6].copy_from_slice(b"CD001");
+    img[pvd + 6] = 1;
+    img[pvd + 80..pvd + 88].copy_from_slice(&dual32(total_sectors));
+    img[pvd + 120..pvd + 124].copy_from_slice(&dual16(1));
+    img[pvd + 124..pvd + 128].copy_from_slice(&dual16(1));
+    img[pvd + 128..pvd + 132].copy_from_slice(&dual16(2048));
+    img[pvd + 132..pvd + 140].copy_from_slice(&dual32(10));
+    img[pvd + 140..pvd + 144].copy_from_slice(&18u32.to_le_bytes()); // L path table
+    img[pvd + 148..pvd + 152].copy_from_slice(&19u32.to_be_bytes()); // M path table
+    let root_rec = dir_record(&[0], 20, BLOCK as u32, true);
+    img[pvd + 156..pvd + 156 + root_rec.len()].copy_from_slice(&root_rec);
+    img[pvd + 881] = 1;
+
+    // Terminator (sector 17)
+    let term = 17 * BLOCK;
+    img[term] = 255;
+    img[term + 1..term + 6].copy_from_slice(b"CD001");
+    img[term + 6] = 1;
+
+    // Path tables (sector 18 L, 19 M): root 항목 10바이트
+    for (sector, be) in [(18usize, false), (19usize, true)] {
+        let base = sector * BLOCK;
+        img[base] = 1; // 이름 길이
+        img[base + 1] = 0; // 확장 속성 길이
+        if be {
+            img[base + 2..base + 6].copy_from_slice(&20u32.to_be_bytes());
+            img[base + 6..base + 8].copy_from_slice(&1u16.to_be_bytes());
+        } else {
+            img[base + 2..base + 6].copy_from_slice(&20u32.to_le_bytes());
+            img[base + 6..base + 8].copy_from_slice(&1u16.to_le_bytes());
+        }
+        img[base + 8] = 0;
+        img[base + 9] = 0;
+    }
+
+    // Root dir (sector 20): ., .., HELLO.TXT;1 (21), DOCS (22)
+    let mut root = Vec::new();
+    root.extend(dir_record(&[0], 20, BLOCK as u32, true));
+    root.extend(dir_record(&[1], 20, BLOCK as u32, true));
+    root.extend(dir_record(b"HELLO.TXT;1", 21, hello.len() as u32, false));
+    root.extend(dir_record(b"DOCS", 22, BLOCK as u32, true));
+    img[20 * BLOCK..20 * BLOCK + root.len()].copy_from_slice(&root);
+
+    // HELLO.TXT 데이터 (sector 21)
+    img[21 * BLOCK..21 * BLOCK + hello.len()].copy_from_slice(&hello);
+
+    // DOCS dir (sector 22): ., .., DATA.BIN;1 (23)
+    let mut docs = Vec::new();
+    docs.extend(dir_record(&[0], 22, BLOCK as u32, true));
+    docs.extend(dir_record(&[1], 20, BLOCK as u32, true));
+    docs.extend(dir_record(b"DATA.BIN;1", 23, BLOCK as u32, false));
+    img[22 * BLOCK..22 * BLOCK + docs.len()].copy_from_slice(&docs);
+
+    // DATA.BIN 데이터 (sector 23) — 300KB는 24섹터 이미지에 안 들어가므로 앞부분만 쓴다.
+    // (아래 테스트에서 같은 앞부분과 해시를 대조한다)
+    let fit = BLOCK; // 마지막 섹터 1개
+    img[23 * BLOCK..23 * BLOCK + fit].copy_from_slice(&data[..fit]);
+    img
+}
+
+#[test]
+fn iso_roundtrip() {
+    let dir = tmp("iso");
+    let image_path = dir.join("sample.iso");
+    std::fs::write(&image_path, make_iso()).unwrap();
+    let dest = dir.join("out");
+    let report = extract_iso(&image_path, &dest, &Limits::default()).unwrap();
+    assert!(report.entries.len() >= 3, "{report:?}");
+    assert_file_hash(&dest.join("HELLO.TXT"), &payload_text()[..1500]);
+    assert_file_hash(&dest.join("DOCS/DATA.BIN"), &payload_bin()[..2048]);
+}
+
+// ---------- 방어선 ----------
+
+#[test]
+fn safe_join_rejects_escape() {
+    let dest = Path::new("/tmp/dest");
+    for bad in ["../evil.txt", "a/../../evil.txt", "/etc/passwd", "C:\\evil.txt", "..\\evil.txt", ""] {
+        assert!(safe_join(dest, bad).is_err(), "should reject {bad:?}");
+    }
+    assert!(safe_join(dest, "하위/문서.txt").is_ok());
+}
+
+#[test]
+fn tar_path_escape_rejected() {
+    let dir = tmp("escape");
+    // Builder가 .. 경로를 거부하므로 tar 헤더를 원본 바이트로 직접 만든다.
+    let data = b"evil";
+    let mut header = [0u8; 512];
+    header[..11].copy_from_slice(b"../evil.txt");
+    header[100..108].copy_from_slice(b"0000644\0");
+    header[124..136].copy_from_slice(format!("{:011o}\0", data.len()).as_bytes());
+    header[148..156].copy_from_slice(b"        ");
+    header[156] = b'0';
+    header[257..263].copy_from_slice(b"ustar\0");
+    let sum: u32 = header.iter().map(|b| *b as u32).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut bytes = header.to_vec();
+    bytes.extend_from_slice(data);
+    bytes.resize(1024, 0);
+    bytes.resize(2048, 0);
+    let result = extract_tar(bytes.as_slice(), &dir.join("out"), None, &Limits::default());
+    assert!(result.is_err(), "escape entry must be rejected: {result:?}");
+    assert!(!dir.join("evil.txt").exists());
+}
+
+#[test]
+fn bomb_ratio_and_total_rejected() {
+    // 0으로 채운 4MiB를 gzip하면 비율이 수천 배가 된다.
+    let dir = tmp("bomb");
+    let zeros = vec![0u8; 4 * 1024 * 1024];
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    enc.write_all(&zeros).unwrap();
+    let bytes = enc.finish().unwrap();
+    let out = dir.join("zeros.bin");
+    let result = extract_gz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default());
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+    assert!(!out.exists(), "partial bomb output must be removed");
+
+    // 전체 상한 검사(선언 기준).
+    let limits = Limits { max_total_bytes: 1024, ..Limits::default() };
+    assert!(matches!(
+        check_declared(Some(10), 2048, &limits),
+        Err(Error::Bomb(_))
+    ));
+}
+
+#[test]
+fn list_tar_and_rar() {
+    let bytes = make_tar();
+    let listed = list_tar(bytes.as_slice(), &Limits::default()).unwrap();
+    assert_eq!(listed.len(), 3);
+    assert!(listed.iter().any(|e| e.name == "문서.txt" && e.size > 0));
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&bytes).unwrap();
+    let gz = enc.finish().unwrap();
+    assert_eq!(list_tar_gz(gz.as_slice(), &Limits::default()).unwrap().len(), 3);
+}

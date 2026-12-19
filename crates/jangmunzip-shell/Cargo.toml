@@ -1,0 +1,9 @@
+[package]
+name = "jangmunzip-shell"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "JangmunZip Windows shell integration: HKCU context menu, file association, smart-extract planning"
+
+# 의존성 없음: 레지스트리 접근은 cfg(windows) FFI 직접 선언으로 처리한다.
+[dependencies]

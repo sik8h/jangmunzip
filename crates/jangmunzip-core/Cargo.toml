@@ -1,0 +1,31 @@
+[package]
+name = "jangmunzip-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JangmunZip core: archive codecs and Korean filename recovery (UI-free)"
+
+[features]
+# 암호 압축 방식 선택(용량 실측 후 확정): 기본은 7Z AES-256 (ZIP AES보다 34,176B 작음, thin LTO 기준).
+default = ["sevenz-aes"]
+zip-aes = ["zip/aes-crypto"]
+sevenz-aes = ["sevenz-rust2/aes256"]
+
+[dependencies]
+# ZIP read/write, Deflate only for the spike (AES etc. decided later).
+zip = { version = "9", default-features = false, features = ["deflate"] }
+# 7Z read/write (LZMA2). No AES/BZip2/PPMd in the spike build.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util"] }
+# CP949 decoding: own table in jangmunzip-alz-egg::cp949 (size).
+
+# Integrated lanes (B2/C2/D2), re-exported from core.
+jangmunzip-alz-egg = { path = "../jangmunzip-alz-egg" }
+jangmunzip-azo = { path = "../jangmunzip-azo" }
+jangmunzip-lea = { path = "../jangmunzip-lea" }
+jangmunzip-formats = { path = "../jangmunzip-formats" }
+jangmunzip-shell = { path = "../jangmunzip-shell" }
+
+[dev-dependencies]
+sha2 = "0.11"
+
+tar = "0.4"

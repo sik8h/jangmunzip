@@ -1,0 +1,20 @@
+[package]
+name = "jangmunzip-formats"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "JangmunZip extract-only formats: RAR/TAR/GZ/XZ/BZ2/ZST/ISO"
+
+[dependencies]
+bzip2 = "0.6.1"
+flate2 = "1.1.11"
+iso9660-joliet = { version = "0.1.0", features = ["std"] }
+lzma-rust2 = "0.26.1"
+rars = { version = "0.13.4", default-features = false, features = ["encryption", "cjk-names"] }
+ruzstd = "0.9.1"
+tar = "0.4.47"
+
+[dev-dependencies]
+rars = { version = "0.13.4", features = ["write"] }
+sha2 = "0.11.3"
+zstd = "0.14.5"

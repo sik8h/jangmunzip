@@ -1,0 +1,30 @@
+[package]
+name = "jangmunzip-alz-egg"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "ALZ/EGG extraction-only parser for JangmunZip (store/deflate/bzip2/LZMA/AZO, split, solid, ZipCrypto/AES/LEA decryption)"
+
+[dependencies]
+# MIT OR Apache-2.0
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+# MIT OR Apache-2.0 (libbz2-rs-sys: bzip2-1.0.6 BSD-style, pure-Rust port)
+bzip2 = "0.6"
+# Apache-2.0; decoder only (no encoder/xz/lzip)
+lzma-rust2 = { version = "0.26", default-features = false, features = ["std"] }
+# MIT OR Apache-2.0 (RustCrypto)
+aes = "0.8"
+# MIT OR Apache-2.0 (RustCrypto)
+sha1 = "0.10"
+# MIT OR Apache-2.0 (RustCrypto)
+hmac = "0.12"
+# MIT OR Apache-2.0 (RustCrypto)
+pbkdf2 = "0.12"
+# MIT, own clean-room LEA (KS X 3246) implementation
+jangmunzip-lea = { path = "../jangmunzip-lea" }
+# MIT crate, AZO decoder ported from xunazo (zlib license)
+jangmunzip-azo = { path = "../jangmunzip-azo" }
+
+[dev-dependencies]
+# MIT OR Apache-2.0
+sha2 = "0.11"

@@ -1,0 +1,11 @@
+# Identical Code Folding (ICF) for the 10MB single-EXE size goal.
+# Measured on Linux: -86,912 bytes (see SIZE_REPORT in size experiment).
+# Linux: requires ld.lld on PATH (CI installs the `lld` package).
+[target.x86_64-unknown-linux-gnu]
+rustflags = ["-C", "link-arg=-fuse-ld=lld", "-C", "link-arg=-Wl,--icf=all"]
+
+# Windows MSVC equivalent: /OPT:ICF folds identical COMDATs, /OPT:REF
+# drops unreferenced ones. link.exe supports both natively, so no
+# lld-link is needed. Effect on Windows EXE size is unmeasured (CI).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/OPT:ICF", "-C", "link-arg=/OPT:REF"]

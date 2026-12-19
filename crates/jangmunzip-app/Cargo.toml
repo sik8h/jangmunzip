@@ -1,0 +1,38 @@
+[package]
+name = "jangmunzip-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JangmunZip desktop app (Slint, software renderer)"
+
+[[bin]]
+name = "jangmunzip"
+path = "src/main.rs"
+
+[dependencies]
+jangmunzip-core = { path = "../jangmunzip-core" }
+# Minimal Slint: software renderer, no std-widgets image codecs.
+# License: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 (attribution)
+# OR LicenseRef-Slint-Software-3.0. We use the royalty-free option, which
+# requires an attribution notice in the app/README (TODO before release).
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-18",
+    "renderer-software",
+] }
+
+# Linux spike build: X11 only (Wayland/clipboard/dbus stack costs ~1.6MB).
+[target.'cfg(target_os = "linux")'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit-x11"] }
+
+# Windows is the primary target: native winit backend.
+[target.'cfg(windows)'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit"] }
+
+[target.'cfg(not(any(target_os = "linux", windows)))'.dependencies]
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit"] }
+
+[build-dependencies]
+slint-build = { version = "=1.19.1", default-features = false, features = ["compat-1-18"] }
+
+winresource = "0.1"

@@ -1,0 +1,8 @@
+[package]
+name = "jangmunzip-lea"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LEA block cipher (KS X 3246 / ISO/IEC 29192-2), clean-room implementation for JangmunZip"
+
+[dependencies]

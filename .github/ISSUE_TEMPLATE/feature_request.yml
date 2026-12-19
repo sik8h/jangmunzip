@@ -1,0 +1,16 @@
+name: 기능 제안
+description: 있으면 좋을 기능을 제안할 때
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: 어떤 기능인가요?
+      description: "참고: 광고·계정·추적, ALZ/EGG/RAR 압축 생성은 만들지 않습니다."
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: 왜 필요한가요?
+      description: 어떤 상황에서 쓰는지 적어 주세요.

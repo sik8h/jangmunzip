@@ -1,0 +1,15 @@
+[package]
+name = "jangmunzip-azo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AZO decoder (extract-only), ported from xunazo (zlib license)"
+
+[dependencies]
+
+[dev-dependencies]
+# MIT (sibling parser; path-only, used by tests/egg_azo_fixtures.rs to
+# parse EggDotNet AZO fixtures and cross-check entry metadata)
+jangmunzip-alz-egg = { path = "../jangmunzip-alz-egg" }
+# MIT OR Apache-2.0
+sha2 = "0.11"
