@@ -1,0 +1,92 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse (external-location) identity package for the Windows 11
+  top-level File Explorer context menu. Binaries stay in the install
+  folder; this package only carries identity + registrations.
+
+  BEFORE RELEASE:
+  - Identity/Publisher MUST equal the Subject of the signing certificate.
+  - Identity/Version must increase on every update (same-version
+    re-registration is rejected; unregister first).
+  - ProcessorArchitecture=x64 because the COM DLL is x64. Ship a second
+    arm64 package for ARM64 builds; do not use "neutral" with a native DLL.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:desktop4="http://schemas.microsoft.com/appx/manifest/desktop/windows10/4"
+  IgnorableNamespaces="uap uap10 rescap com desktop4">
+
+  <Identity
+    Name="Jangmunin.JangmunZip.Shell"
+    Publisher="CN=REPLACE-WITH-CERTIFICATE-SUBJECT"
+    Version="0.1.0.0"
+    ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>JangmunZip Shell Integration</DisplayName>
+    <PublisherDisplayName>Jangmunin</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Resources>
+    <Resource Language="ko-KR" />
+    <Resource Language="en-US" />
+  </Resources>
+
+  <Dependencies>
+    <!-- Sparse packages need build 19041+; the modern menu is Win11. -->
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="JangmunZip" Executable="jangmunzip.exe"
+      uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        AppListEntry="none"
+        DisplayName="JangmunZip"
+        Description="JangmunZip shell integration"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <!-- Packaged COM server (surrogate = dllhost, out of Explorer). -->
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:SurrogateServer
+              AppId="e1ce59f1-78a0-4e83-b4ce-15abac6ab605"
+              DisplayName="JangmunZip Explorer Command">
+              <com:Class
+                Id="e1ce59f1-78a0-4e83-b4ce-15abac6ab605"
+                Path="jangmunzip_shell.dll"
+                ThreadingModel="STA" />
+            </com:SurrogateServer>
+          </com:ComServer>
+        </com:Extension>
+
+        <!-- Modern (top-level) Windows 11 context menu.
+             One root verb; the DLL decides subcommand visibility:
+             compress always, smart-extract only for one archive file. -->
+        <desktop4:Extension Category="windows.fileExplorerContextMenus">
+          <desktop4:FileExplorerContextMenus>
+            <desktop4:ItemType Type="*">
+              <desktop4:Verb Id="JangmunZipRoot" Clsid="e1ce59f1-78a0-4e83-b4ce-15abac6ab605" />
+            </desktop4:ItemType>
+            <desktop4:ItemType Type="Directory">
+              <desktop4:Verb Id="JangmunZipRoot" Clsid="e1ce59f1-78a0-4e83-b4ce-15abac6ab605" />
+            </desktop4:ItemType>
+          </desktop4:FileExplorerContextMenus>
+        </desktop4:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+</Package>

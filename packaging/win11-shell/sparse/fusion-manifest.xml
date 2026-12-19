@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Side-by-side (fusion) manifest fragment. Embed as RT_MANIFEST resource
+  into BOTH jangmunzip.exe and jangmunzip_shell.dll. The msix element
+  values must match sparse/AppxManifest.xml Identity/Application exactly,
+  otherwise Windows will not load the shell extension.
+  Merge with any existing manifest content (DPI awareness etc.); do not
+  ship this file standalone.
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="0.1.0.0" name="Jangmunin.JangmunZip.Shell" />
+  <msix
+    xmlns="urn:schemas-microsoft-com:msix.v1"
+    publisher="CN=REPLACE-WITH-CERTIFICATE-SUBJECT"
+    packageName="Jangmunin.JangmunZip.Shell"
+    applicationId="JangmunZip" />
+</assembly>
