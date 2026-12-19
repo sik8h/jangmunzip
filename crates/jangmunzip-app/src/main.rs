@@ -664,8 +664,11 @@ fn start_compress(
 
 
 /// Command-line contract. The Explorer verbs and the Win11 menu call
-/// `--smart-extract <archive>` and `--compress <file...>`; everything
-/// after `--compress` is a path (multi-select passes several).
+/// `--smart-extract <archive>`, `--open <path>` and
+/// `--compress <file...>`; everything after `--compress` is a path
+/// (multi-select passes several). `--extract-smart` is accepted as an
+/// alias of `--smart-extract` so registrations written by older
+/// versions keep working.
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
     Selftest,
@@ -686,7 +689,10 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
         let path = args.get(pos + 1).ok_or("--list <archive>")?;
         return Ok(CliAction::List(PathBuf::from(path)));
     }
-    if let Some(pos) = args.iter().position(|a| a == "--smart-extract") {
+    if let Some(pos) = args
+        .iter()
+        .position(|a| a == "--smart-extract" || a == "--extract-smart")
+    {
         let path = args.get(pos + 1).ok_or("--smart-extract <archive>")?;
         let password = args
             .iter()
@@ -697,6 +703,10 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
             path: PathBuf::from(path),
             password,
         });
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--open") {
+        let path = args.get(pos + 1).ok_or("--open <path>")?;
+        return Ok(CliAction::Gui(Some(PathBuf::from(path))));
     }
     if let Some(pos) = args.iter().position(|a| a == "--compress") {
         let paths: Vec<PathBuf> = args[pos + 1..].iter().map(PathBuf::from).collect();
@@ -1221,6 +1231,36 @@ mod cli_tests {
         assert_eq!(
             parse_cli(&args(&["--compress", "--password", "a.txt"])).unwrap(),
             CliAction::Compress(vec![PathBuf::from("--password"), PathBuf::from("a.txt")])
+        );
+    }
+
+    #[test]
+    fn shell_verb_flags_all_parse() {
+        // Every flag registry_plan writes must land on its action:
+        // --compress, --open (%1 archive / %V folder), --smart-extract.
+        assert_eq!(
+            parse_cli(&args(&["--open", "a.zip"])).unwrap(),
+            CliAction::Gui(Some(PathBuf::from("a.zip")))
+        );
+        assert_eq!(
+            parse_cli(&args(&["--open", "C:\\자료 폴더"])).unwrap(),
+            CliAction::Gui(Some(PathBuf::from("C:\\자료 폴더")))
+        );
+        assert_eq!(parse_cli(&args(&["--open"])).unwrap_err(), "--open <path>");
+        // Legacy alias from older registrations.
+        assert_eq!(
+            parse_cli(&args(&["--extract-smart", "a.zip"])).unwrap(),
+            CliAction::SmartExtract {
+                path: PathBuf::from("a.zip"),
+                password: None,
+            }
+        );
+        assert_eq!(
+            parse_cli(&args(&["--extract-smart", "a.zip", "--password", "pw"])).unwrap(),
+            CliAction::SmartExtract {
+                path: PathBuf::from("a.zip"),
+                password: Some("pw".into()),
+            }
         );
     }
 

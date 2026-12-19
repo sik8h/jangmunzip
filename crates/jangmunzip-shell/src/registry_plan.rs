@@ -155,7 +155,7 @@ pub fn plan_register(exe_path: &str) -> Result<Vec<RegOp>, PlanError> {
     ops.push(set(
         format!(r"{extract_key}\command"),
         None,
-        shell_command(exe_path, "--extract-smart", "%1"),
+        shell_command(exe_path, "--smart-extract", "%1"),
     ));
 
     // 5) 확장자별 OpenWithProgids 후보 등록 (기본 앱 강제 아님)
@@ -282,7 +282,7 @@ mod tests {
         assert_eq!(find_set(&ops, &extract, None), Some("알아서 풀기"));
         assert_eq!(
             find_set(&ops, &format!(r"{extract}\command"), None),
-            Some(r#""C:\Program Files\JangmunZip\jangmunzip.exe" --extract-smart "%1""#)
+            Some(r#""C:\Program Files\JangmunZip\jangmunzip.exe" --smart-extract "%1""#)
         );
     }
 

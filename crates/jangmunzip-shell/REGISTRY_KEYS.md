@@ -46,7 +46,7 @@ HKCU\Software\Classes\JangmunZip.Archive\shell\extract-smart
   (기본값) = "알아서 풀기"
   Icon     = "<exe>,0"
 HKCU\Software\Classes\JangmunZip.Archive\shell\extract-smart\command
-  (기본값) = "\"<exe>\" --extract-smart \"%1\""
+  (기본값) = "\"<exe>\" --smart-extract \"%1\""
 ```
 
 ### 파일 연결 후보 (OpenWithProgids, 확장자 12종)
