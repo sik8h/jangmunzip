@@ -663,35 +663,80 @@ fn start_compress(
 }
 
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+/// Command-line contract. The Explorer verbs and the Win11 menu call
+/// `--smart-extract <archive>` and `--compress <file...>`; everything
+/// after `--compress` is a path (multi-select passes several).
+#[derive(Debug, PartialEq, Eq)]
+enum CliAction {
+    Selftest,
+    List(PathBuf),
+    SmartExtract {
+        path: PathBuf,
+        password: Option<String>,
+    },
+    Compress(Vec<PathBuf>),
+    Gui(Option<PathBuf>),
+}
+
+fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     if args.iter().any(|a| a == "--selftest") {
-        return selftest();
+        return Ok(CliAction::Selftest);
     }
-    // Headless helpers (also what the Explorer menu invokes).
     if let Some(pos) = args.iter().position(|a| a == "--list") {
-        let path = PathBuf::from(args.get(pos + 1).ok_or("--list <archive>")?);
-        let listing = list_archive(&path).map_err(|e| e.to_string())?;
-        println!("format={} entries={}", listing.format.label(), listing.entries.len());
-        for e in &listing.entries {
-            println!("{}\t{}\t{}", e.size, e.packed_size.unwrap_or(0), e.name);
-        }
-        return Ok(());
+        let path = args.get(pos + 1).ok_or("--list <archive>")?;
+        return Ok(CliAction::List(PathBuf::from(path)));
     }
     if let Some(pos) = args.iter().position(|a| a == "--smart-extract") {
-        let path = PathBuf::from(args.get(pos + 1).ok_or("--smart-extract <archive>")?);
+        let path = args.get(pos + 1).ok_or("--smart-extract <archive>")?;
         let password = args
             .iter()
             .position(|a| a == "--password")
             .and_then(|i| args.get(i + 1))
-            .map(|s| s.as_str());
-        let (dest, files, warnings) = smart_extract_with_password(&path, password, &mut |_| true)
-            .map_err(|e| e.to_string())?;
-        for w in &warnings {
-            println!("warning: {w}");
+            .cloned();
+        return Ok(CliAction::SmartExtract {
+            path: PathBuf::from(path),
+            password,
+        });
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--compress") {
+        let paths: Vec<PathBuf> = args[pos + 1..].iter().map(PathBuf::from).collect();
+        if paths.is_empty() {
+            return Err("--compress <file...>".into());
         }
-        println!("extracted {} files to {}", files.len(), dest.display());
-        return Ok(());
+        return Ok(CliAction::Compress(paths));
+    }
+    Ok(CliAction::Gui(
+        args.iter()
+            .find(|a| !a.starts_with("--"))
+            .map(PathBuf::from),
+    ))
+}
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let action = parse_cli(&args)?;
+    // Headless helpers (also what the Explorer menu invokes).
+    match &action {
+        CliAction::Selftest => return selftest(),
+        CliAction::List(path) => {
+            let listing = list_archive(path).map_err(|e| e.to_string())?;
+            println!("format={} entries={}", listing.format.label(), listing.entries.len());
+            for e in &listing.entries {
+                println!("{}\t{}\t{}", e.size, e.packed_size.unwrap_or(0), e.name);
+            }
+            return Ok(());
+        }
+        CliAction::SmartExtract { path, password } => {
+            let (dest, files, warnings) =
+                smart_extract_with_password(path, password.as_deref(), &mut |_| true)
+                    .map_err(|e| e.to_string())?;
+            for w in &warnings {
+                println!("warning: {w}");
+            }
+            println!("extracted {} files to {}", files.len(), dest.display());
+            return Ok(());
+        }
+        CliAction::Compress(_) | CliAction::Gui(_) => {}
     }
 
     let ui = MainWindow::new()?;
@@ -1025,9 +1070,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    // Positional arg: open archive / folder (Explorer menu, drag target).
-    if let Some(first) = args.iter().find(|a| !a.starts_with("--")) {
-        open_path(&ui, &state, PathBuf::from(first));
+    match action {
+        // --compress <file...>: multi-select from the Explorer verb or
+        // the Win11 menu lands on the compress setup screen.
+        CliAction::Compress(paths) => {
+            let total = paths.len();
+            let existing: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+            if existing.is_empty() {
+                show_error(&ui, "압축할 파일을 찾을 수 없습니다");
+            } else {
+                let missing = total - existing.len();
+                setup_compress_multi(&ui, &state, existing);
+                if missing > 0 {
+                    ui.set_status_right(format!("찾을 수 없는 항목 {missing}개 제외").into());
+                }
+            }
+        }
+        // Positional arg: open archive / folder (Explorer menu, drag target).
+        CliAction::Gui(Some(first)) => open_path(&ui, &state, first),
+        _ => {}
     }
 
     ui.run()?;
@@ -1120,4 +1181,74 @@ fn selftest() -> Result<(), Box<dyn std::error::Error>> {
     let _ = std::fs::remove_dir_all(&dir);
     println!("selftest OK");
     Ok(())
+}
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    fn args(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn compress_single_and_multi() {
+        assert_eq!(
+            parse_cli(&args(&["--compress", "a.txt"])).unwrap(),
+            CliAction::Compress(vec![PathBuf::from("a.txt")])
+        );
+        assert_eq!(
+            parse_cli(&args(&["--compress", "a.txt", "폴더", "b c.zip"])).unwrap(),
+            CliAction::Compress(vec![
+                PathBuf::from("a.txt"),
+                PathBuf::from("폴더"),
+                PathBuf::from("b c.zip"),
+            ])
+        );
+    }
+
+    #[test]
+    fn compress_requires_a_path() {
+        assert_eq!(
+            parse_cli(&args(&["--compress"])).unwrap_err(),
+            "--compress <file...>"
+        );
+    }
+
+    #[test]
+    fn compress_takes_everything_after_as_paths() {
+        // A file literally named like a flag stays a path.
+        assert_eq!(
+            parse_cli(&args(&["--compress", "--password", "a.txt"])).unwrap(),
+            CliAction::Compress(vec![PathBuf::from("--password"), PathBuf::from("a.txt")])
+        );
+    }
+
+    #[test]
+    fn existing_contracts_unchanged() {
+        assert_eq!(parse_cli(&args(&["--selftest"])).unwrap(), CliAction::Selftest);
+        assert_eq!(
+            parse_cli(&args(&["--list", "a.zip"])).unwrap(),
+            CliAction::List(PathBuf::from("a.zip"))
+        );
+        assert_eq!(
+            parse_cli(&args(&["--smart-extract", "a.zip"])).unwrap(),
+            CliAction::SmartExtract {
+                path: PathBuf::from("a.zip"),
+                password: None,
+            }
+        );
+        assert_eq!(
+            parse_cli(&args(&["--smart-extract", "a.zip", "--password", "pw"])).unwrap(),
+            CliAction::SmartExtract {
+                path: PathBuf::from("a.zip"),
+                password: Some("pw".into()),
+            }
+        );
+        assert_eq!(parse_cli(&args(&[])).unwrap(), CliAction::Gui(None));
+        assert_eq!(
+            parse_cli(&args(&["a.zip"])).unwrap(),
+            CliAction::Gui(Some(PathBuf::from("a.zip")))
+        );
+    }
 }
