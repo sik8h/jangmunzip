@@ -1,0 +1,72 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache ALZ/EGG fixtures
+        uses: actions/cache@v4
+        with:
+          path: crates/jangmunzip-alz-egg/tests/fixtures
+          key: egg-fixtures-78b64f5
+      - name: Fetch ALZ/EGG fixtures
+        shell: bash
+        run: bash fixtures/fetch-fixtures.sh
+      # .ico is a binary, so it is not committed; generate it from source.
+      - name: Generate app icon
+        shell: pwsh
+        run: |
+          pip install Pillow
+          python tools/make-icon.py
+      - name: Test
+        run: cargo test --locked
+      - name: Build release
+        run: cargo build --release --locked
+      - name: Selftest and size
+        shell: pwsh
+        run: |
+          .\target\release\jangmunzip.exe --selftest
+          $size = (Get-Item .\target\release\jangmunzip.exe).Length
+          "EXE size: $size bytes ($([math]::Round($size / 1MB, 2)) MB)" | Tee-Object -FilePath size.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jangmunzip-windows
+          path: |
+            target/release/jangmunzip.exe
+            size.txt
+            LICENSE
+            THIRD_PARTY_NOTICES.md
+
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # .cargo/config.toml links with ld.lld (--icf=all) for size.
+      - name: Install lld
+        run: sudo apt-get update && sudo apt-get install -y lld
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Cache ALZ/EGG fixtures
+        uses: actions/cache@v4
+        with:
+          path: crates/jangmunzip-alz-egg/tests/fixtures
+          key: egg-fixtures-78b64f5
+      - name: Fetch ALZ/EGG fixtures
+        shell: bash
+        run: bash fixtures/fetch-fixtures.sh
+      - name: Test
+        run: cargo test --locked
