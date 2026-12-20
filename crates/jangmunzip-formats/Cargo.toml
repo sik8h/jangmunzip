@@ -1,6 +1,6 @@
 [package]
 name = "jangmunzip-formats"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 license = "MIT"
 description = "JangmunZip extract-only formats: RAR/TAR/GZ/XZ/BZ2/ZST/ISO"

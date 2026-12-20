@@ -5,13 +5,13 @@ formats commonly received in Korea.
 
 [한국어](README.md)
 
-> **v0.1.1 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) — `jangmunzip.exe`, 7.83 MiB, single portable file. winget registration in progress.
+> **v0.1.2 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) — `jangmunzip.exe`, about 8.2 MiB, single portable file. winget registration in progress.
 
 ## Principles
 
 - No ads, no account, no tracking, no network calls
 - Free for business and institutional use as well
-- Single portable EXE (v0.1.1 measured at 7.83 MiB)
+- Single portable EXE (v0.1.2, about 8.2 MiB)
 - Fully open source
 
 ## Supported formats
@@ -38,7 +38,7 @@ Creating ALZ, EGG, or RAR archives is intentionally not supported.
 
 ## Current status (measured 2026-12-20)
 
-- v0.1.1 released: [download](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) (`jangmunzip.exe`, 7.83 MiB)
+- v0.1.2 released: [download](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) (`jangmunzip.exe`, about 8.2 MiB)
 - 135 tests passing (ZIP/7Z round-trip hashes, all ALZ/EGG methods and encryption, other formats, shell rules)
 - winget registration in progress
 - Korean IME and real-screen checks pending real Windows hardware

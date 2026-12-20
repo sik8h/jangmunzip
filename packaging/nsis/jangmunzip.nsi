@@ -8,7 +8,7 @@
 ;   - 포터블 EXE가 주력, 설치판은 보조 (README.md 참조)
 ;
 ; 빌드 예:
-;   makensis /DVERSION=0.1.1 /DAPP_EXE=..\..\target\release\jangmunzip.exe jangmunzip.nsi
+;   makensis /DVERSION=0.1.2 /DAPP_EXE=..\..\target\release\jangmunzip.exe jangmunzip.nsi
 ; ---------------------------------------------------------------
 
 Unicode True
@@ -18,7 +18,7 @@ Unicode True
 
 ; ---- 빌드 시 주입 가능한 값 ------------------------------------
 !ifndef VERSION
-  !define VERSION "0.1.1"
+  !define VERSION "0.1.2"
 !endif
 !ifndef APP_EXE
   ; 저장소 루트 기준 release 산출물 (CI windows 잡과 동일 경로)
