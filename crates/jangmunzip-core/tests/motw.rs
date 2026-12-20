@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 #[test]
 fn zone_parse_and_filter() {
     assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=3\r\n"), Some(3));
-    assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=x\r\n"), Some(3));
+    assert_eq!(
+        parse_zone_id(b"[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=x\r\n"),
+        Some(3)
+    );
     assert!(is_executable_path(Path::new("setup.exe")));
     assert!(is_executable_path(Path::new("script.PS1")));
     assert!(!is_executable_path(Path::new("notes.txt")));
@@ -47,12 +50,17 @@ fn extract_propagates_zone_to_executables() {
     let out = dir.join("out");
     let files = extract_archive(&zip_path, &out, None, &mut |_| true).unwrap();
     assert_eq!(files.len(), 2);
-    let exe_stamp =
-        std::fs::read(format!("{}:Zone.Identifier", out.join("setup.exe").display())).unwrap();
+    let exe_stamp = std::fs::read(format!(
+        "{}:Zone.Identifier",
+        out.join("setup.exe").display()
+    ))
+    .unwrap();
     assert_eq!(parse_zone_id(&exe_stamp), Some(3));
     // Non-executables are not stamped.
-    assert!(
-        std::fs::read(format!("{}:Zone.Identifier", out.join("readme.txt").display())).is_err()
-    );
+    assert!(std::fs::read(format!(
+        "{}:Zone.Identifier",
+        out.join("readme.txt").display()
+    ))
+    .is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

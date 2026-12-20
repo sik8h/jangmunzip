@@ -38,7 +38,10 @@ fn zip_create_list_selected_extract_progress() {
     let listing = list_archive(&out).unwrap();
     assert_eq!(listing.format, Format::Zip);
     assert_eq!(listing.entries.len(), 2);
-    assert!(listing.entries.iter().any(|e| e.name == "자료폴더/문서.txt"));
+    assert!(listing
+        .entries
+        .iter()
+        .any(|e| e.name == "자료폴더/문서.txt"));
 
     let dest = dir.join("selected");
     let files = extract_archive(
@@ -154,7 +157,11 @@ fn smart_extract_relative_name_top_folder_1000_files() {
     let top = dir.join("top");
     std::fs::create_dir_all(&top).unwrap();
     for i in 0..1000 {
-        std::fs::write(top.join(format!("file{i:04}.txt")), format!("content {i}\n")).unwrap();
+        std::fs::write(
+            top.join(format!("file{i:04}.txt")),
+            format!("content {i}\n"),
+        )
+        .unwrap();
     }
     let zip_out = dir.join("big.zip");
     let inputs = collect_inputs(&top).unwrap();
@@ -186,10 +193,14 @@ fn smart_extract_relative_name_top_folder_1000_files() {
     let prev = std::env::current_dir().unwrap();
     std::env::set_current_dir(&dir).unwrap();
     let zip_result = smart_extract(std::path::Path::new("big.zip"), &mut |_| true);
-    let zip_count = std::fs::read_dir(dir.join("top")).map(|r| r.count()).unwrap_or(0);
+    let zip_count = std::fs::read_dir(dir.join("top"))
+        .map(|r| r.count())
+        .unwrap_or(0);
     let _ = std::fs::remove_dir_all(dir.join("top"));
     let tar_result = smart_extract(std::path::Path::new("big.tar.gz"), &mut |_| true);
-    let tar_count = std::fs::read_dir(dir.join("top")).map(|r| r.count()).unwrap_or(0);
+    let tar_count = std::fs::read_dir(dir.join("top"))
+        .map(|r| r.count())
+        .unwrap_or(0);
     std::env::set_current_dir(prev).unwrap();
 
     let (_, zip_files, _) = zip_result.unwrap();
@@ -198,4 +209,60 @@ fn smart_extract_relative_name_top_folder_1000_files() {
     let (_, tar_files, _) = tar_result.unwrap();
     assert_eq!(tar_files.len(), 1000);
     assert_eq!(tar_count, 1000);
+}
+
+#[test]
+fn lane11_tar_selected_extract_direct_with_policies() {
+    // RAR/TAR/ISO 선택 해제는 임시 폴더 전체 해제를 거치지 않고
+    // 선택 항목만 목적지에 쓴다. 덮어쓰기·건너뛰기 정책도 직접 적용.
+    let dir = tmp("tar-selected");
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        ("a.txt", b"alpha".as_slice()),
+        ("b.txt", b"beta".as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data).unwrap();
+    }
+    let archive = dir.join("sample.tar");
+    std::fs::write(&archive, builder.into_inner().unwrap()).unwrap();
+
+    let dest = dir.join("out");
+    let files =
+        extract_archive(&archive, &dest, Some(&["a.txt".to_string()]), &mut |_| true).unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
+    assert!(!dest.join("b.txt").exists());
+
+    // Skip 정책: 기존 파일 유지, 선택하지 않은 항목은 여전히 없음.
+    let files = extract_archive_with_policy(
+        &archive,
+        &dest,
+        Some(&["a.txt".to_string()]),
+        None,
+        OverwritePolicy::Skip,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert!(files.is_empty());
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
+    assert!(!dest.join("b.txt").exists());
+
+    // Overwrite 정책: 임시 형제 파일 교체로 새 내용 반영.
+    std::fs::write(dest.join("a.txt"), b"old").unwrap();
+    let files = extract_archive_with_policy(
+        &archive,
+        &dest,
+        Some(&["a.txt".to_string()]),
+        None,
+        OverwritePolicy::Overwrite,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert_eq!(files.len(), 1);
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
+    assert!(!dest.join("b.txt").exists());
 }

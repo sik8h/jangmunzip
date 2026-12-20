@@ -8,7 +8,7 @@
 ;   - 포터블 EXE가 주력, 설치판은 보조 (README.md 참조)
 ;
 ; 빌드 예:
-;   makensis /DVERSION=0.1.0 /DAPP_EXE=..\..\target\release\jangmunzip.exe jangmunzip.nsi
+;   makensis /DVERSION=0.1.1 /DAPP_EXE=..\..\target\release\jangmunzip.exe jangmunzip.nsi
 ; ---------------------------------------------------------------
 
 Unicode True
@@ -18,7 +18,7 @@ Unicode True
 
 ; ---- 빌드 시 주입 가능한 값 ------------------------------------
 !ifndef VERSION
-  !define VERSION "0.1.0"
+  !define VERSION "0.1.1"
 !endif
 !ifndef APP_EXE
   ; 저장소 루트 기준 release 산출물 (CI windows 잡과 동일 경로)
@@ -123,8 +123,9 @@ Section "장문집 본체 (필수)" SecCore
   WriteRegStr HKCU "${UNINSTALL_KEY}" "URLInfoAbout" "${APP_URL}"
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoModify" 1
   WriteRegDWORD HKCU "${UNINSTALL_KEY}" "NoRepair" 1
-  ; EstimatedSize는 KB 단위. EXE 약 10MB 기준 자리표시자 — 릴리스 실측 후 갱신.
-  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 10240
+  ; EstimatedSize는 KB 단위. v0.1.0 Windows EXE 실측 8,203,264바이트
+  ; (약 8,011KB) + 제거 프로그램·고지 문서 여유를 더한 값. 버전마다 재확인.
+  WriteRegDWORD HKCU "${UNINSTALL_KEY}" "EstimatedSize" 8200
 
   ; 시작 메뉴 바로가기
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
@@ -177,6 +178,40 @@ Section "탐색기 우클릭 메뉴·파일 연결" SecShell
   WriteRegStr HKCU "${CLASSES}\.alz\OpenWithProgids" "${PROG_ID}" ""
   WriteRegStr HKCU "${CLASSES}\.egg\OpenWithProgids" "${PROG_ID}" ""
 
+  ; 6) Windows 설정 > 기본 앱 목록 등록 (Capabilities, 기본 앱 강제 아님)
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities" "ApplicationName" "장문집"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities" "ApplicationDescription" "광고 없이 가벼운 압축 프로그램"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities" "ApplicationIcon" "$INSTDIR\${EXE_NAME},0"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".zip" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".7z" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".rar" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".tar" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".gz" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".tgz" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".xz" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".bz2" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".zst" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".iso" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".alz" "${PROG_ID}"
+  WriteRegStr HKCU "Software\JangmunZip\Capabilities\FileAssociations" ".egg" "${PROG_ID}"
+  WriteRegStr HKCU "Software\RegisteredApplications" "JangmunZip" "Software\JangmunZip\Capabilities"
+
+  ; 7) 연결 프로그램 목록용 Applications 등록
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}" "FriendlyAppName" "장문집"
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\shell\open\command" "" '"$INSTDIR\${EXE_NAME}" --open "%1"'
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".zip" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".7z" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".rar" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".tar" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".gz" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".tgz" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".xz" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".bz2" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".zst" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".iso" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".alz" ""
+  WriteRegStr HKCU "${CLASSES}\Applications\${EXE_NAME}\SupportedTypes" ".egg" ""
+
   ; 탐색기에 연결 변경 알림 (SHCNE_ASSOCCHANGED)
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 SectionEnd
@@ -216,6 +251,9 @@ Section "Uninstall"
   DeleteRegValue HKCU "${CLASSES}\.iso\OpenWithProgids" "${PROG_ID}"
   DeleteRegValue HKCU "${CLASSES}\.alz\OpenWithProgids" "${PROG_ID}"
   DeleteRegValue HKCU "${CLASSES}\.egg\OpenWithProgids" "${PROG_ID}"
+  DeleteRegKey HKCU "Software\JangmunZip"
+  DeleteRegKey HKCU "${CLASSES}\Applications\${EXE_NAME}"
+  DeleteRegValue HKCU "Software\RegisteredApplications" "JangmunZip"
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 
   Delete "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk"

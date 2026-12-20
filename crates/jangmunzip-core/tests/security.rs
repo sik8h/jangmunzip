@@ -7,10 +7,8 @@ use jangmunzip_core::{enclosed_path, ArchiveInput};
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "jangmunzip-security-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("jangmunzip-security-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -424,11 +422,7 @@ fn low_duplicate_concealment_variants_blocked() {
     // 정상 폴더 항목은 허용.
     let dir = tmp("dup-dir-ok");
     let zip = dir.join("dirs.zip");
-    std::fs::write(
-        &zip,
-        stored_zip(&[("data/", b""), ("data/doc.txt", b"hi")]),
-    )
-    .unwrap();
+    std::fs::write(&zip, stored_zip(&[("data/", b""), ("data/doc.txt", b"hi")])).unwrap();
     let dest = dir.join("out");
     extract_archive(&zip, &dest, None, &mut |_| true).unwrap();
     assert_eq!(std::fs::read(dest.join("data/doc.txt")).unwrap(), b"hi");
@@ -438,7 +432,10 @@ fn low_duplicate_concealment_variants_blocked() {
 fn review20261220_reserved_device_variants_blocked() {
     let dest = PathBuf::from("out");
     for name in ["COM0.txt", "LPT0", "CONIN$", "CONOUT$.txt", "conin$"] {
-        assert!(enclosed_path(&dest, name).is_err(), "{name} must be refused");
+        assert!(
+            enclosed_path(&dest, name).is_err(),
+            "{name} must be refused"
+        );
     }
     assert!(enclosed_path(&dest, "COM10.txt").is_ok());
 }
@@ -446,8 +443,16 @@ fn review20261220_reserved_device_variants_blocked() {
 #[test]
 fn review20261220_bidi_spoof_names_blocked() {
     let dest = PathBuf::from("out");
-    for name in ["file\u{202E}exe.txt", "a\u{2066}b.txt", "a\u{FEFF}b.txt", "a\u{7F}b.txt"] {
-        assert!(enclosed_path(&dest, name).is_err(), "{name:?} must be refused");
+    for name in [
+        "file\u{202E}exe.txt",
+        "a\u{2066}b.txt",
+        "a\u{FEFF}b.txt",
+        "a\u{7F}b.txt",
+    ] {
+        assert!(
+            enclosed_path(&dest, name).is_err(),
+            "{name:?} must be refused"
+        );
     }
 }
 
@@ -459,7 +464,10 @@ fn review20261220_split_join_size_capped() {
     f.set_len(9 * 1024 * 1024 * 1024).unwrap();
     drop(f);
     let result = list_archive(&vol);
-    assert!(result.is_err(), "oversized split join must be refused before copying");
+    assert!(
+        result.is_err(),
+        "oversized split join must be refused before copying"
+    );
 }
 
 #[test]
@@ -539,7 +547,40 @@ fn lane_f_zip64_duplicate_entries_blocked() {
 fn lane_f_ntfs_case_fold_variants_collide() {
     use jangmunzip_core::canonical_entry_key;
     // Pairs NTFS upcasing collides but Unicode lowercase keeps apart.
-    assert_eq!(canonical_entry_key("\u{017f}ecret.txt"), canonical_entry_key("secret.txt"));
-    assert_eq!(canonical_entry_key("a\u{03c2}.txt"), canonical_entry_key("a\u{03c3}.txt"));
-    assert_eq!(canonical_entry_key("\u{00b5}.txt"), canonical_entry_key("\u{03bc}.txt"));
+    assert_eq!(
+        canonical_entry_key("\u{017f}ecret.txt"),
+        canonical_entry_key("secret.txt")
+    );
+    assert_eq!(
+        canonical_entry_key("a\u{03c2}.txt"),
+        canonical_entry_key("a\u{03c3}.txt")
+    );
+    assert_eq!(
+        canonical_entry_key("\u{00b5}.txt"),
+        canonical_entry_key("\u{03bc}.txt")
+    );
+}
+
+#[test]
+fn lane2_short_name_alias_blocked() {
+    let dest = std::path::Path::new("/tmp/dest");
+    for bad in ["PROGRA~1/evil.exe", "LONGFI~1.TXT", "DOCUME~2/a.txt"] {
+        assert!(enclosed_path(dest, bad).is_err(), "{bad} must be refused");
+    }
+    // Ordinary tilde names that are not 8.3 aliases still pass.
+    for ok in ["backup~final.txt", "my~notes.txt", "longername~1.txt"] {
+        assert!(enclosed_path(dest, ok).is_ok(), "{ok} must pass");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn lane2_create_new_refuses_symlink_parent() {
+    let dir = std::env::temp_dir().join(format!("jz-lane2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("real")).unwrap();
+    std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
+    assert!(jangmunzip_core::create_new_file(&dir.join("link/evil.txt")).is_err());
+    assert!(!dir.join("real/evil.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -249,10 +249,7 @@ mod tests {
     #[test]
     fn output_limit_enforced() {
         let s = stored_stream(0, b"0123456789");
-        assert_eq!(
-            decompress_limited(&s, 5),
-            Err(Error::OutputTooLarge)
-        );
+        assert_eq!(decompress_limited(&s, 5), Err(Error::OutputTooLarge));
         assert!(decompress_limited(&s, 10).is_ok());
     }
 

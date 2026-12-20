@@ -22,7 +22,12 @@ struct Enc {
 
 impl Enc {
     fn new() -> Self {
-        Enc { low: 0, high: MASK, underflow: 0, bits: Vec::new() }
+        Enc {
+            low: 0,
+            high: MASK,
+            underflow: 0,
+            bits: Vec::new(),
+        }
     }
     fn shift(&mut self) {
         let bit = (self.low >> 31) & 1 == 1;
@@ -106,8 +111,16 @@ fn calc_prob_sum(p1: &[u32], p2: &[u32], symbol: u32, bits_len: u32) -> (u32, u3
             t1 >>= PROB_BITS;
             t2 >>= PROB_BITS;
         }
-        t1 = t1.wrapping_mul(if bit == 1 { (1 << PROB_BITS) - p1[prev] } else { p1[prev] });
-        t2 = t2.wrapping_mul(if bit == 1 { (1 << PROB_BITS) - p2[prev] } else { p2[prev] });
+        t1 = t1.wrapping_mul(if bit == 1 {
+            (1 << PROB_BITS) - p1[prev]
+        } else {
+            p1[prev]
+        });
+        t2 = t2.wrapping_mul(if bit == 1 {
+            (1 << PROB_BITS) - p2[prev]
+        } else {
+            p2[prev]
+        });
         prev = (prev << 1) + bit as usize;
     }
     (t1, t2)
@@ -119,7 +132,10 @@ struct BoolProb {
 }
 impl BoolProb {
     fn new() -> Self {
-        BoolProb { prob: [1 << 11; 256], state: 0 }
+        BoolProb {
+            prob: [1 << 11; 256],
+            state: 0,
+        }
     }
     fn encode(&mut self, enc: &mut Enc, bit: u32) {
         enc.bit(&mut self.prob[self.state], bit, 12, 6);
@@ -348,7 +364,11 @@ impl Mirror {
 }
 
 fn wrap_stream(comp_block: &[u8], uncomp_len: usize) -> Vec<u8> {
-    assert_ne!(comp_block.len(), uncomp_len, "would be read as stored block");
+    assert_ne!(
+        comp_block.len(),
+        uncomp_len,
+        "would be read as stored block"
+    );
     let mut s = vec![b'1', 0];
     s.extend_from_slice(&(uncomp_len as u32).to_be_bytes());
     s.extend_from_slice(&(comp_block.len() as u32).to_be_bytes());

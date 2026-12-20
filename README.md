@@ -4,7 +4,7 @@
 
 [English](README.en.md)
 
-> **v0.1.0 게시됨 (2026-12-20).** 다운로드: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) — `jangmunzip.exe` 7.82MiB, 무설치 단일 파일. winget 등록 진행 중.
+> **v0.1.1 게시됨 (2026-12-20).** 다운로드: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) — `jangmunzip.exe` 7.83MiB, 무설치 단일 파일. winget 등록 진행 중.
 
 ![장문집 메인 화면](docs/screenshots/main.png)
 
@@ -12,14 +12,14 @@
 
 - 광고 없음, 계정 없음, 추적 없음, 네트워크 호출 없음
 - 회사·공공기관에서도 무료
-- 무설치 단일 EXE (v0.1.0 실측 7.82MiB)
+- 무설치 단일 EXE (v0.1.1 실측 7.83MiB)
 - 소스 전체 공개
 
 ## 지원 포맷
 
 | 포맷 | 압축 | 해제 | 비고 |
 |---|---|---|---|
-| ZIP | O | O | 빠름·보통·최대 |
+| ZIP | O | O | 빠름·보통·최대, AES-128/192/256 암호 해제 |
 | 7Z | O | O | LZMA2, 빠름·보통·최대 |
 | ALZ | - | O | 해제 전용 |
 | EGG | - | O | store/deflate/bzip2/LZMA/AZO, 분할·솔리드, ZipCrypto·AES·LEA 암호 |
@@ -37,17 +37,28 @@ ALZ·EGG·RAR로 새로 압축하는 기능은 만들지 않습니다.
 - 한글 파일명 깨짐 자동 복구 (CP949 / UTF-8 / macOS 자소 분리)
 - 분할 압축: ZIP·7Z 모두 100MB / 1GB 단계, `.001`부터 볼륨 자동 재조립
 - 암호 압축: 7Z AES-256 (비밀번호 확인 입력, ZIP 암호 압축은 미지원)
-- 드래그앤드롭, 우클릭 "압축하기 / 알아서 풀기", 미리보기·선택 해제
+- 암호 해제: ZIP AES-128/192/256 지원
+- 드래그앤드롭, 우클릭 "압축하기 / 알아서 풀기", 미리보기·선택 풀기
 - 경로 탈출 차단, 압축 폭탄 경고
 - 덮어쓰기 확인: 기존 파일이 있으면 취소(기본값)·건너뛰기·덮어쓰기 중 선택
 - 라이트/다크 화면
 
 ## 현재 상태 (2026-12-20 실측)
 
-- v0.1.0 릴리스 게시: [다운로드](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) (`jangmunzip.exe` 8,203,264바이트, 7.82MiB)
-- 테스트 125개 통과 (ZIP·7Z 왕복 해시, ALZ·EGG 전 방식·전 암호, 나머지 포맷, 셸 규칙)
+- v0.1.1 릴리스 게시: [다운로드](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) (`jangmunzip.exe` 7.83MiB)
+- 테스트 135개 통과 (ZIP·7Z 왕복 해시, ALZ·EGG 전 방식·전 암호, 나머지 포맷, 셸 규칙)
 - winget 등록 진행 중
 - 한글 입력·실화면은 Windows 실기 확인 전
+
+## 업데이트
+
+장문집 자체는 네트워크 호출을 하지 않으며 자동 업데이트도 없습니다. 새 버전은 [GitHub Releases](https://github.com/sik8h/jangmunzip/releases)에서 받아 기존 `jangmunzip.exe`를 교체해 주세요.
+
+winget 등록 PR이 병합된 뒤에는 아래 명령으로 업데이트할 수 있습니다. **아직 병합 전이라 지금은 사용할 수 없습니다.**
+
+```powershell
+winget upgrade --id Jangmunin.JangmunZip
+```
 
 ## 빌드
 

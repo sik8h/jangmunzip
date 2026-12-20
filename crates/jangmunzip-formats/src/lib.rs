@@ -47,6 +47,8 @@ pub enum Error {
     Bomb(String),
     /// 포맷 파싱·해제 실패.
     Format(String),
+    /// 호출자 선택 콜백이 해제를 중단시켰다(취소·덮어쓰기 거부 등).
+    Callback(String),
 }
 
 impl std::fmt::Display for Error {
@@ -56,6 +58,7 @@ impl std::fmt::Display for Error {
             Error::UnsafePath(p) => write!(f, "unsafe entry path: {p}"),
             Error::Bomb(m) => write!(f, "archive bomb guard: {m}"),
             Error::Format(m) => write!(f, "format: {m}"),
+            Error::Callback(m) => write!(f, "callback: {m}"),
         }
     }
 }
@@ -80,8 +83,68 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub struct ExtractedEntry {
     /// 목적지 기준 상대 경로.
     pub path: PathBuf,
+    /// 실제로 쓴 경로. 선택 콜백이 임시 형제 파일(덮어쓰기 교체용)을
+    /// 지정하면 `path`와 다를 수 있다.
+    pub written_path: PathBuf,
     pub size: u64,
     pub is_dir: bool,
+}
+
+/// 선택 콜백에 넘기는 항목 정보.
+#[derive(Debug, Clone, Copy)]
+pub struct EntryMeta<'a> {
+    pub name: &'a str,
+    pub size: u64,
+    pub is_dir: bool,
+}
+
+/// 선택 콜백의 항목별 결정.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EntryDisposition {
+    /// 기본 목적지 경로(`safe_join`)에 쓴다. 기존 파일은 덮어쓰지 않는다.
+    Write,
+    /// 지정한 경로에 쓴다(목적지 안이어야 하며 기존 파일은 덮어쓰지
+    /// 않는다). 덮어쓰기 정책의 임시 형제 파일 교체에 쓴다.
+    WriteTo(PathBuf),
+    /// 쓰지 않는다. 순차 포맷(TAR/RAR 솔리드)은 데이터 스트림을
+    /// 건너뛰거나 버리면서 읽을 수 있으나 디스크에는 쓰지 않는다.
+    Skip,
+}
+
+/// 항목별 선택 콜백. `Skip` 항목은 선언 크기·중복·경로 검사를 받지
+/// 않고 디스크에 쓰이지 않는다(항목 수 상한은 전체에 적용).
+pub type EntrySelector<'a> = &'a mut dyn FnMut(&EntryMeta<'_>) -> Result<EntryDisposition>;
+
+fn disposition(
+    selector: &mut Option<EntrySelector<'_>>,
+    name: &str,
+    size: u64,
+    is_dir: bool,
+) -> Result<EntryDisposition> {
+    match selector {
+        Some(sel) => sel(&EntryMeta { name, size, is_dir }),
+        None => Ok(EntryDisposition::Write),
+    }
+}
+
+/// WriteTo 대상이 목적지 안인지 어휘적으로 검사한다. 부모 체인의
+/// 심볼릭 링크는 ensure_parent가, 최종 파일은 create_new가 막는다.
+fn validate_write_target(dest: &Path, target: &Path) -> Result<()> {
+    if target == dest || !target.starts_with(dest) {
+        return Err(Error::UnsafePath(target.display().to_string()));
+    }
+    // dest/../evil.txt는 접두사가 일치해도 목적지 밖이다. 상대 부분에
+    // ParentDir 컴포넌트가 있으면 거부한다(레인 24).
+    let rel = target
+        .strip_prefix(dest)
+        .map_err(|_| Error::UnsafePath(target.display().to_string()))?;
+    if rel
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err(Error::UnsafePath(target.display().to_string()));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -90,6 +153,54 @@ pub struct ExtractReport {
     pub total_bytes: u64,
     /// 링크·장치 등 만들지 않고 건너뛴 항목 수.
     pub skipped: usize,
+}
+
+/// True for blank/invisible padding that spoofs the extension:
+/// leading/trailing, next to a dot, or a run of two or more
+/// blank-looking characters. Covers ASCII space, unicode spaces,
+/// and blank-rendering fillers (U+2800 braille blank, U+3164 /
+/// U+115F / U+1160 / U+FFA0 Hangul fillers), plus invisible
+/// characters (variation selectors, U+034F, U+17B4/U+17B5, U+FFFC)
+/// when they sit next to a dot or at either end. A single internal
+/// space, or a variation selector inside an emoji name, still
+/// passes. Keep in sync with core validate_component.
+fn unicode_space_padding(part: &str) -> bool {
+    fn is_blank(c: char) -> bool {
+        matches!(c, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{202F}' | '\u{205F}' | '\u{3000}'
+            | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}')
+    }
+    fn is_invisible(c: char) -> bool {
+        matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{FFFC}' | '\u{180B}'..='\u{180D}' | '\u{E0100}'..='\u{E01EF}')
+    }
+    let chars: Vec<char> = part.chars().collect();
+    chars.iter().enumerate().any(|(i, &c)| {
+        let at_edge = i == 0 || i + 1 == chars.len();
+        let next_to_dot =
+            (i > 0 && chars[i - 1] == '.') || (i + 1 < chars.len() && chars[i + 1] == '.');
+        if is_blank(c) {
+            at_edge
+                || next_to_dot
+                || (i > 0 && is_blank(chars[i - 1]))
+                || (i + 1 < chars.len() && is_blank(chars[i + 1]))
+        } else if is_invisible(c) {
+            // A variation selector after an emoji/symbol base (e.g.
+            // heart + U+FE0F before ".png") is ordinary presentation,
+            // not spoofing; after a letter/digit or after the dot it
+            // hides where the extension really starts.
+            let is_selector = matches!(c, '\u{FE00}'..='\u{FE0F}'
+                | '\u{180B}'..='\u{180D}' | '\u{E0100}'..='\u{E01EF}');
+            let emoji_presentation = is_selector
+                && i > 0
+                && i + 1 < chars.len()
+                && chars[i + 1] == '.'
+                && !chars[i - 1].is_alphanumeric();
+            (at_edge || next_to_dot) && !emoji_presentation
+        } else {
+            false
+        }
+    })
 }
 
 /// 항목 이름을 목적지 안의 안전한 경로로 바꾼다. 밖으로 나가면 거부한다.
@@ -115,9 +226,11 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
                 matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
                     || (c as u32) < 0x20
                     || c == '\u{7F}'
-                    || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+                    || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}'
+                        | '\u{061C}' | '\u{180E}')
             })
+            || unicode_space_padding(part)
         {
             return Err(Error::UnsafePath(name.to_string()));
         }
@@ -136,10 +249,32 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
             .to_uppercase();
         if matches!(
             upper.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-                | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
-                | "COM8" | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
-                | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "CONIN$"
+                | "CONOUT$"
+                | "COM0"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT0"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
         ) {
             return Err(Error::UnsafePath(name.to_string()));
         }
@@ -193,9 +328,7 @@ pub fn check_declared(
         )));
     }
     if let Some(comp) = compressed_size {
-        if declared_total > 1024 * 1024
-            && declared_total > comp.saturating_mul(limits.max_ratio)
-        {
+        if declared_total > 1024 * 1024 && declared_total > comp.saturating_mul(limits.max_ratio) {
             return Err(Error::Bomb(format!(
                 "ratio {}x exceeds limit {}x (compressed {comp}, declared {declared_total})",
                 declared_total / comp.max(1),
@@ -215,30 +348,75 @@ struct LimitedWriter {
     compressed_size: Option<u64>,
 }
 
+fn check_write(
+    entry_written: u64,
+    total_written: u64,
+    add: u64,
+    limits: &Limits,
+    compressed_size: Option<u64>,
+) -> io::Result<()> {
+    let entry = entry_written + add;
+    if entry > limits.max_entry_bytes {
+        return Err(bomb_io(format!(
+            "entry size {entry} > limit {}",
+            limits.max_entry_bytes
+        )));
+    }
+    let total = total_written + add;
+    if total > limits.max_total_bytes {
+        return Err(bomb_io(format!(
+            "total size {total} > limit {}",
+            limits.max_total_bytes
+        )));
+    }
+    if let Some(comp) = compressed_size {
+        if total > 1024 * 1024 && total > comp.saturating_mul(limits.max_ratio) {
+            return Err(bomb_io(format!(
+                "ratio exceeds limit {}x (compressed {comp}, written {total})",
+                limits.max_ratio
+            )));
+        }
+    }
+    Ok(())
+}
+
 impl LimitedWriter {
     fn check(&self, add: u64) -> io::Result<()> {
-        let entry = self.entry_written + add;
-        if entry > self.limits.max_entry_bytes {
-            return Err(bomb_io(format!(
-                "entry size {entry} > limit {}",
-                self.limits.max_entry_bytes
-            )));
-        }
-        let total = self.total.get() + add;
-        if total > self.limits.max_total_bytes {
-            return Err(bomb_io(format!(
-                "total size {total} > limit {}",
-                self.limits.max_total_bytes
-            )));
-        }
-        if let Some(comp) = self.compressed_size {
-            if total > 1024 * 1024 && total > comp.saturating_mul(self.limits.max_ratio) {
-                return Err(bomb_io(format!(
-                    "ratio exceeds limit {}x (compressed {comp}, written {total})",
-                    self.limits.max_ratio
-                )));
-            }
-        }
+        check_write(
+            self.entry_written,
+            self.total.get(),
+            add,
+            &self.limits,
+            self.compressed_size,
+        )
+    }
+}
+
+/// 선택하지 않은 RAR 항목을 버리면서 읽는 sink. 솔리드 RAR은 앞
+/// 항목을 풀어야 뒤 항목에 닿으므로 디코딩 자체는 피할 수 없다.
+/// 버린 바이트도 쓴 바이트와 같은 상한(항목·전체·비율)으로 세어
+/// 디코딩 CPU 폭탄을 끊는다. 디스크에는 아무것도 쓰지 않는다.
+struct CountingSink {
+    total: Rc<Cell<u64>>,
+    entry_written: u64,
+    limits: Limits,
+    compressed_size: Option<u64>,
+}
+
+impl Write for CountingSink {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        check_write(
+            self.entry_written,
+            self.total.get(),
+            buf.len() as u64,
+            &self.limits,
+            self.compressed_size,
+        )?;
+        self.entry_written += buf.len() as u64;
+        self.total.set(self.total.get() + buf.len() as u64);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }
@@ -293,6 +471,10 @@ fn ensure_parent(dest: &Path, target: &Path, created_dirs: &mut Vec<PathBuf>) ->
             .map_err(|_| Error::UnsafePath(target.display().to_string()))?;
         let mut cur = dest.to_path_buf();
         for comp in rel.components() {
+            // 방어선: .. 컴포넌트는 목적지 밖으로 나간다(레인 24).
+            if matches!(comp, std::path::Component::ParentDir) {
+                return Err(Error::UnsafePath(target.display().to_string()));
+            }
             cur.push(comp);
             match std::fs::symlink_metadata(&cur) {
                 Ok(md) => {
@@ -343,8 +525,14 @@ fn copy_limited<R: Read>(
     total: &Rc<Cell<u64>>,
     limits: &Limits,
     compressed_size: Option<u64>,
+    created_files: Option<&mut Vec<PathBuf>>,
 ) -> Result<u64> {
     let file = create_new_file(target)?;
+    // create_new 성공 후에만 정리 목록에 기록한다. 실패(기존 파일) 시
+    // 기록하면 오류 정리가 원본을 지운다(레인 24).
+    if let Some(created) = created_files {
+        created.push(target.to_path_buf());
+    }
     let mut writer = LimitedWriter {
         inner: file,
         total: Rc::clone(total),
@@ -381,7 +569,10 @@ impl<R: Read> StreamCapReader<R> {
             .max_total_bytes
             .saturating_add((limits.max_entries as u64).saturating_mul(4096))
             .saturating_add(64 * 1024);
-        Self { inner, remaining: allowance }
+        Self {
+            inner,
+            remaining: allowance,
+        }
     }
 }
 
@@ -418,21 +609,45 @@ pub fn extract_tar<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
+    extract_tar_with_selector(reader, dest, compressed_size, limits, None)
+}
+
+/// TAR 선택 해제. `Skip` 항목은 디스크에 쓰지 않고 스트림만
+/// 건너뛴다. TAR는 순차 포맷이라 앞 항목 데이터를 읽어 넘기는
+/// 것 자체는 피할 수 없으며, 그 총량은 스트림 상한
+/// (`max_total_bytes` + 항목별 헤더 여유)으로 끊는다.
+pub fn extract_tar_with_selector<R: Read>(
+    reader: R,
+    dest: &Path,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+    mut selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
     ensure_dest(dest)?;
     let mut created_files: Vec<PathBuf> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
-    let result = extract_tar_inner(reader, dest, compressed_size, limits, &mut created_files, &mut created_dirs);
+    let result = extract_tar_inner(
+        reader,
+        dest,
+        compressed_size,
+        limits,
+        &mut selector,
+        &mut created_files,
+        &mut created_dirs,
+    );
     if result.is_err() {
         cleanup_created(&created_files, &created_dirs);
     }
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_tar_inner<R: Read>(
     reader: R,
     dest: &Path,
     compressed_size: Option<u64>,
     limits: &Limits,
+    selector: &mut Option<EntrySelector<'_>>,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<ExtractReport> {
@@ -441,12 +656,12 @@ fn extract_tar_inner<R: Read>(
     let mut report = ExtractReport::default();
     let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let entries = archive
-        .entries()
-        .map_err(|e| tar_err("tar entries", e))?;
+    let mut entry_count = 0usize;
+    let entries = archive.entries().map_err(|e| tar_err("tar entries", e))?;
     for entry in entries {
         let mut entry = entry.map_err(|e| tar_err("tar entry", e))?;
-        if report.entries.len() + report.skipped >= limits.max_entries {
+        entry_count += 1;
+        if entry_count > limits.max_entries {
             return Err(Error::Bomb(format!(
                 "entry count exceeds limit {}",
                 limits.max_entries
@@ -455,11 +670,23 @@ fn extract_tar_inner<R: Read>(
         let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
         let kind = entry.header().entry_type();
         if kind.is_dir() {
+            let disp = disposition(selector, &name, 0, true)?;
+            if disp == EntryDisposition::Skip {
+                report.skipped += 1;
+                continue;
+            }
             if seen_files.contains(&canonical_key(&name)) {
                 return Err(Error::UnsafePath(format!("duplicate entry: {name}")));
             }
             seen_dirs.insert(canonical_key(&name));
-            let target = safe_join(dest, &name)?;
+            let default_target = safe_join(dest, &name)?;
+            let target = match disp {
+                EntryDisposition::WriteTo(t) => {
+                    validate_write_target(dest, &t)?;
+                    t
+                }
+                _ => default_target.clone(),
+            };
             ensure_parent(dest, &target, created_dirs)?;
             match std::fs::symlink_metadata(&target) {
                 Ok(md) => {
@@ -473,7 +700,11 @@ fn extract_tar_inner<R: Read>(
                 }
             }
             report.entries.push(ExtractedEntry {
-                path: target.strip_prefix(dest).unwrap_or(&target).to_path_buf(),
+                path: default_target
+                    .strip_prefix(dest)
+                    .unwrap_or(&default_target)
+                    .to_path_buf(),
+                written_path: target,
                 size: 0,
                 is_dir: true,
             });
@@ -485,6 +716,13 @@ fn extract_tar_inner<R: Read>(
             continue;
         }
         let declared = entry.header().size().unwrap_or(0);
+        let disp = disposition(selector, &name, declared, false)?;
+        if disp == EntryDisposition::Skip {
+            // 데이터는 다음 항목으로 넘어갈 때 스트림 상한 안에서
+            // 읽어 버려진다. 디스크에는 쓰지 않는다.
+            report.skipped += 1;
+            continue;
+        }
         if declared > limits.max_entry_bytes {
             return Err(Error::Bomb(format!(
                 "entry {name} declared {declared} > limit {}",
@@ -501,12 +739,29 @@ fn extract_tar_inner<R: Read>(
         if seen_dirs.contains(&key) || !seen_files.insert(key) {
             return Err(Error::UnsafePath(format!("duplicate entry: {name}")));
         }
-        let target = safe_join(dest, &name)?;
+        let default_target = safe_join(dest, &name)?;
+        let target = match disp {
+            EntryDisposition::WriteTo(t) => {
+                validate_write_target(dest, &t)?;
+                t
+            }
+            _ => default_target.clone(),
+        };
         ensure_parent(dest, &target, created_dirs)?;
-        created_files.push(target.clone());
-        let size = copy_limited(&mut entry, &target, &total, limits, compressed_size)?;
+        let size = copy_limited(
+            &mut entry,
+            &target,
+            &total,
+            limits,
+            compressed_size,
+            Some(created_files),
+        )?;
         report.entries.push(ExtractedEntry {
-            path: target.strip_prefix(dest).unwrap_or(&target).to_path_buf(),
+            path: default_target
+                .strip_prefix(dest)
+                .unwrap_or(&default_target)
+                .to_path_buf(),
+            written_path: target,
             size,
             is_dir: false,
         });
@@ -521,11 +776,22 @@ pub fn extract_tar_gz<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
-    extract_tar(
+    extract_tar_gz_with_selector(reader, dest, compressed_size, limits, None)
+}
+
+pub fn extract_tar_gz_with_selector<R: Read>(
+    reader: R,
+    dest: &Path,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+    selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
+    extract_tar_with_selector(
         flate2::read::MultiGzDecoder::new(reader),
         dest,
         compressed_size,
         limits,
+        selector,
     )
 }
 
@@ -535,11 +801,22 @@ pub fn extract_tar_bz2<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
-    extract_tar(
+    extract_tar_bz2_with_selector(reader, dest, compressed_size, limits, None)
+}
+
+pub fn extract_tar_bz2_with_selector<R: Read>(
+    reader: R,
+    dest: &Path,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+    selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
+    extract_tar_with_selector(
         bzip2::read::BzDecoder::new(reader),
         dest,
         compressed_size,
         limits,
+        selector,
     )
 }
 
@@ -549,11 +826,22 @@ pub fn extract_tar_xz<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
-    extract_tar(
+    extract_tar_xz_with_selector(reader, dest, compressed_size, limits, None)
+}
+
+pub fn extract_tar_xz_with_selector<R: Read>(
+    reader: R,
+    dest: &Path,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+    selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
+    extract_tar_with_selector(
         lzma_rust2::XzReader::new(reader, true),
         dest,
         compressed_size,
         limits,
+        selector,
     )
 }
 
@@ -563,9 +851,19 @@ pub fn extract_tar_zst<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
+    extract_tar_zst_with_selector(reader, dest, compressed_size, limits, None)
+}
+
+pub fn extract_tar_zst_with_selector<R: Read>(
+    reader: R,
+    dest: &Path,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+    selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
     let decoder = ruzstd::decoding::StreamingDecoder::new(reader)
         .map_err(|e| Error::Format(format!("zstd: {e:?}")))?;
-    extract_tar(decoder, dest, compressed_size, limits)
+    extract_tar_with_selector(decoder, dest, compressed_size, limits, selector)
 }
 
 // ---------- 단일 파일 압축(GZ/XZ/BZ2/ZST) ----------
@@ -582,7 +880,7 @@ fn extract_single<R: Read>(
         }
     }
     let total = Rc::new(Cell::new(0u64));
-    copy_limited(&mut reader, out_path, &total, limits, compressed_size)
+    copy_limited(&mut reader, out_path, &total, limits, compressed_size, None)
 }
 
 pub fn extract_gz<R: Read>(
@@ -649,12 +947,34 @@ pub fn extract_rar(
     password: Option<&[u8]>,
     limits: &Limits,
 ) -> Result<ExtractReport> {
+    extract_rar_with_selector(archive_path, dest, password, limits, None)
+}
+
+/// RAR 선택 해제. `Skip` 항목은 디스크에 쓰지 않는다. 다만 rars의
+/// 추출 API는 모든 항목을 순서대로 디코딩하므로(특히 솔리드 RAR은
+/// 앞 항목을 풀어야 뒤 항목에 닿는다), 선택하지 않은 항목도
+/// 버리는 sink로 디코딩된다. 그 바이트는 쓴 바이트와 같은
+/// 항목·전체·비율 상한으로 세어 디코딩 폭탄을 끊는다.
+pub fn extract_rar_with_selector(
+    archive_path: &Path,
+    dest: &Path,
+    password: Option<&[u8]>,
+    limits: &Limits,
+    mut selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
     ensure_dest(dest)?;
     let compressed_size = std::fs::metadata(archive_path).map(|m| m.len()).ok();
     let archive = rars::ArchiveReader::read_path(archive_path)
         .map_err(|e| Error::Format(format!("rar parse: {e}")))?;
 
-    // 해제 전 선언 크기·경로 검사.
+    // 해제 전 선택 결정·선언 크기·경로 검사. 선택하지 않은 항목은
+    // 경로·중복·선언 검사를 받지 않는다(쓰지 않으므로).
+    struct Planned {
+        name: String,
+        disposition: EntryDisposition,
+        is_redirection: bool,
+    }
+    let mut planned: std::collections::VecDeque<Planned> = std::collections::VecDeque::new();
     let mut declared_total = 0u64;
     let mut count = 0usize;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -667,29 +987,46 @@ pub fn extract_rar(
             )));
         }
         let name = String::from_utf8_lossy(&member.meta.name).into_owned();
-        let target = safe_join(dest, &name)?;
-        if !member.meta.is_directory {
-            // 중복 항목 정책: 차단. 기존 파일도 덮어쓰지 않는다.
-            if !seen.insert(canonical_key(&name)) {
-                return Err(Error::UnsafePath(format!("duplicate entry: {name}")));
+        let disp = disposition(
+            &mut selector,
+            &name,
+            member.meta.unpacked_size,
+            member.meta.is_directory,
+        )?;
+        if disp != EntryDisposition::Skip {
+            let target = safe_join(dest, &name)?;
+            if let EntryDisposition::WriteTo(t) = &disp {
+                validate_write_target(dest, t)?;
             }
-            if target.symlink_metadata().is_ok() {
-                return Err(Error::UnsafePath(format!(
-                    "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다: {}",
-                    target.display()
+            if !member.meta.is_directory {
+                // 중복 항목 정책: 차단. 기존 파일도 덮어쓰지 않는다.
+                if !seen.insert(canonical_key(&name)) {
+                    return Err(Error::UnsafePath(format!("duplicate entry: {name}")));
+                }
+                if disp == EntryDisposition::Write && target.symlink_metadata().is_ok() {
+                    return Err(Error::UnsafePath(format!(
+                        "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다: {}",
+                        target.display()
+                    )));
+                }
+            }
+            if member.meta.unpacked_size > limits.max_entry_bytes {
+                return Err(Error::Bomb(format!(
+                    "entry {name} declared {} > limit {}",
+                    member.meta.unpacked_size, limits.max_entry_bytes
                 )));
             }
+            declared_total = declared_total.saturating_add(member.meta.unpacked_size);
         }
-        if member.meta.unpacked_size > limits.max_entry_bytes {
-            return Err(Error::Bomb(format!(
-                "entry {name} declared {} > limit {}",
-                member.meta.unpacked_size, limits.max_entry_bytes
-            )));
-        }
-        declared_total = declared_total.saturating_add(member.meta.unpacked_size);
+        planned.push_back(Planned {
+            name,
+            disposition: disp,
+            is_redirection: member.meta.is_redirection,
+        });
     }
     check_declared(compressed_size, declared_total, limits)?;
 
+    // total은 쓴 바이트 + 버린(선택하지 않은) 디코딩 바이트 합계다.
     let total = Rc::new(Cell::new(0u64));
     let mut report = ExtractReport::default();
     let mut created: Vec<PathBuf> = Vec::new();
@@ -699,9 +1036,40 @@ pub fn extract_rar(
     let total_cb = Rc::clone(&total);
     let result = archive.extract_to(password, |meta| {
         let name = String::from_utf8_lossy(&meta.name).into_owned();
-        let target = safe_join(&dest_buf, &name).map_err(|e| {
+        // rars가 콜백 없이 건너뛰는 리다이렉션(링크) 항목의 계획을
+        // 버려 순서가 어긋나지 않게 한다.
+        loop {
+            match planned.front() {
+                Some(front)
+                    if front.is_redirection
+                        && (front.name != name
+                            || planned.iter().skip(1).any(|p| p.name == name)) =>
+                {
+                    planned.pop_front();
+                }
+                _ => break,
+            }
+        }
+        let disp = match planned.pop_front() {
+            Some(p) if p.name == name => p.disposition,
+            _ => EntryDisposition::Skip,
+        };
+        if disp == EntryDisposition::Skip {
+            report.skipped += 1;
+            return Ok(Box::new(CountingSink {
+                total: Rc::clone(&total_cb),
+                entry_written: 0,
+                limits: limits_copy,
+                compressed_size,
+            }) as Box<dyn Write>);
+        }
+        let default_target = safe_join(&dest_buf, &name).map_err(|e| {
             rars::Error::from(io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
         })?;
+        let target = match disp {
+            EntryDisposition::WriteTo(t) => t,
+            _ => default_target.clone(),
+        };
         ensure_parent(&dest_buf, &target, &mut created_dirs_cb).map_err(|e| {
             rars::Error::from(io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
         })?;
@@ -721,10 +1089,11 @@ pub fn extract_rar(
                 }
             }
             report.entries.push(ExtractedEntry {
-                path: target
+                path: default_target
                     .strip_prefix(&dest_buf)
-                    .unwrap_or(&target)
+                    .unwrap_or(&default_target)
                     .to_path_buf(),
+                written_path: target,
                 size: 0,
                 is_dir: true,
             });
@@ -735,10 +1104,11 @@ pub fn extract_rar(
         })?;
         created.push(target.clone());
         report.entries.push(ExtractedEntry {
-            path: target
+            path: default_target
                 .strip_prefix(&dest_buf)
-                .unwrap_or(&target)
+                .unwrap_or(&default_target)
                 .to_path_buf(),
+            written_path: target,
             size: 0, // 아래에서 실측으로 채운다.
             is_dir: false,
         });
@@ -752,14 +1122,16 @@ pub fn extract_rar(
     });
     match result {
         Ok(()) => {
+            let mut written_total = 0u64;
             for entry in &mut report.entries {
                 if !entry.is_dir {
-                    entry.size = std::fs::metadata(dest.join(&entry.path))
+                    entry.size = std::fs::metadata(&entry.written_path)
                         .map(|m| m.len())
                         .unwrap_or(0);
+                    written_total = written_total.saturating_add(entry.size);
                 }
             }
-            report.total_bytes = total.get();
+            report.total_bytes = written_total;
             Ok(report)
         }
         Err(e) => {
@@ -779,6 +1151,17 @@ pub fn extract_rar(
 /// ISO 이미지 전체 해제(Joliet 우선, 없으면 기본 계층).
 /// 파일 데이터는 범위 읽기로 흘려 쓰며 상한을 강제한다.
 pub fn extract_iso(image_path: &Path, dest: &Path, limits: &Limits) -> Result<ExtractReport> {
+    extract_iso_with_selector(image_path, dest, limits, None)
+}
+
+/// ISO 선택 해제. ISO는 범위 읽기가 가능해 선택한 파일만 읽고
+/// 쓴다. 선택하지 않은 항목은 읽지도, 검사하지도 않는다.
+pub fn extract_iso_with_selector(
+    image_path: &Path,
+    dest: &Path,
+    limits: &Limits,
+    mut selector: Option<EntrySelector<'_>>,
+) -> Result<ExtractReport> {
     ensure_dest(dest)?;
     let compressed_size = std::fs::metadata(image_path).map(|m| m.len()).ok();
     let file = File::open(image_path)?;
@@ -811,29 +1194,36 @@ pub fn extract_iso(image_path: &Path, dest: &Path, limits: &Limits) -> Result<Ex
     }
     let mut declared_total = 0u64;
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut planned: Vec<EntryDisposition> = Vec::with_capacity(listing.len());
     for (path, entry) in &listing {
-        let target = safe_join(dest, path)?;
-        if entry.kind() == iso9660_joliet::EntryKind::File {
-            if !seen.insert(canonical_key(path)) {
-                return Err(Error::UnsafePath(format!("duplicate entry: {path}")));
+        let is_dir = entry.kind() == iso9660_joliet::EntryKind::Directory;
+        let disp = disposition(&mut selector, path, entry.size(), is_dir)?;
+        if disp != EntryDisposition::Skip {
+            let target = safe_join(dest, path)?;
+            if let EntryDisposition::WriteTo(t) = &disp {
+                validate_write_target(dest, t)?;
             }
-            if target.symlink_metadata().is_ok() {
-                return Err(Error::UnsafePath(format!(
-                    "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다: {}",
-                    target.display()
-                )));
+            if entry.kind() == iso9660_joliet::EntryKind::File {
+                if !seen.insert(canonical_key(path)) {
+                    return Err(Error::UnsafePath(format!("duplicate entry: {path}")));
+                }
+                if disp == EntryDisposition::Write && target.symlink_metadata().is_ok() {
+                    return Err(Error::UnsafePath(format!(
+                        "같은 이름의 파일이 이미 있어 덮어쓰지 않았습니다: {}",
+                        target.display()
+                    )));
+                }
+                if entry.size() > limits.max_entry_bytes {
+                    return Err(Error::Bomb(format!(
+                        "entry {path} declared {} > limit {}",
+                        entry.size(),
+                        limits.max_entry_bytes
+                    )));
+                }
+                declared_total = declared_total.saturating_add(entry.size());
             }
         }
-        if entry.kind() == iso9660_joliet::EntryKind::File {
-            if entry.size() > limits.max_entry_bytes {
-                return Err(Error::Bomb(format!(
-                    "entry {path} declared {} > limit {}",
-                    entry.size(),
-                    limits.max_entry_bytes
-                )));
-            }
-            declared_total = declared_total.saturating_add(entry.size());
-        }
+        planned.push(disp);
     }
     check_declared(compressed_size, declared_total, limits)?;
 
@@ -841,7 +1231,18 @@ pub fn extract_iso(image_path: &Path, dest: &Path, limits: &Limits) -> Result<Ex
     let mut report = ExtractReport::default();
     let mut created_files: Vec<PathBuf> = Vec::new();
     let mut created_dirs: Vec<PathBuf> = Vec::new();
-    let result = extract_iso_entries(&mut iso, &listing, dest, limits, compressed_size, &total, &mut report, &mut created_files, &mut created_dirs);
+    let result = extract_iso_entries(
+        &mut iso,
+        &listing,
+        &planned,
+        dest,
+        limits,
+        compressed_size,
+        &total,
+        &mut report,
+        &mut created_files,
+        &mut created_dirs,
+    );
     if result.is_err() {
         cleanup_created(&created_files, &created_dirs);
     }
@@ -854,6 +1255,7 @@ pub fn extract_iso(image_path: &Path, dest: &Path, limits: &Limits) -> Result<Ex
 fn extract_iso_entries(
     iso: &mut iso9660_joliet::Iso9660<iso9660_joliet::SeekReader<File>>,
     listing: &[(String, iso9660_joliet::Entry)],
+    planned: &[EntryDisposition],
     dest: &Path,
     limits: &Limits,
     compressed_size: Option<u64>,
@@ -862,8 +1264,16 @@ fn extract_iso_entries(
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<()> {
-    for (path, entry) in listing {
-        let target = safe_join(dest, path)?;
+    for ((path, entry), disp) in listing.iter().zip(planned.iter()) {
+        if *disp == EntryDisposition::Skip {
+            report.skipped += 1;
+            continue;
+        }
+        let default_target = safe_join(dest, path)?;
+        let target = match disp {
+            EntryDisposition::WriteTo(t) => t.clone(),
+            _ => default_target.clone(),
+        };
         ensure_parent(dest, &target, created_dirs)?;
         if entry.kind() == iso9660_joliet::EntryKind::Directory {
             match std::fs::symlink_metadata(&target) {
@@ -878,7 +1288,11 @@ fn extract_iso_entries(
                 }
             }
             report.entries.push(ExtractedEntry {
-                path: target.strip_prefix(dest).unwrap_or(&target).to_path_buf(),
+                path: default_target
+                    .strip_prefix(dest)
+                    .unwrap_or(&default_target)
+                    .to_path_buf(),
+                written_path: target.clone(),
                 size: 0,
                 is_dir: true,
             });
@@ -910,7 +1324,11 @@ fn extract_iso_entries(
         })();
         match write_result {
             Ok(size) => report.entries.push(ExtractedEntry {
-                path: target.strip_prefix(dest).unwrap_or(&target).to_path_buf(),
+                path: default_target
+                    .strip_prefix(dest)
+                    .unwrap_or(&default_target)
+                    .to_path_buf(),
+                written_path: target.clone(),
                 size,
                 is_dir: false,
             }),
@@ -939,9 +1357,7 @@ pub struct ListedEntry {
 pub fn list_tar<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
     let mut archive = tar::Archive::new(StreamCapReader::new(reader, limits));
     let mut out = Vec::new();
-    let entries = archive
-        .entries()
-        .map_err(|e| tar_err("tar entries", e))?;
+    let entries = archive.entries().map_err(|e| tar_err("tar entries", e))?;
     for entry in entries {
         let entry = entry.map_err(|e| tar_err("tar entry", e))?;
         if out.len() >= limits.max_entries {

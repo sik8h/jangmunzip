@@ -24,6 +24,11 @@ pub const LABEL_EXTRACT_SMART: &str = "알아서 풀기";
 pub const LABEL_OPEN: &str = "장문집 열기";
 pub const LABEL_ARCHIVE_TYPE: &str = "압축 파일 (장문집)";
 
+/// Windows 설정 > 기본 앱 목록 등록용 Capabilities 키 (HKCU 기준).
+pub const CAPABILITIES_KEY: &str = r"Software\JangmunZip\Capabilities";
+pub const REGISTERED_APPLICATIONS_KEY: &str = r"Software\RegisteredApplications";
+pub const APP_REGISTRY_NAME: &str = "JangmunZip";
+
 /// 레지스트리 연산 1건. `key`는 HKCU 기준 상대 경로다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RegOp {
@@ -70,10 +75,7 @@ fn set(key: String, name: Option<&str>, value: String) -> RegOp {
 /// Windows 절대 경로인지 순수 판정: `C:\...` 또는 UNC `\\서버\공유\...`.
 pub fn is_windows_absolute_path(path: &str) -> bool {
     let b = path.as_bytes();
-    if b.len() >= 3
-        && b[0].is_ascii_alphabetic()
-        && b[1] == b':'
-        && (b[2] == b'\\' || b[2] == b'/')
+    if b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
     {
         return true;
     }
@@ -118,7 +120,9 @@ pub fn plan_register(exe_path: &str) -> Result<Vec<RegOp>, PlanError> {
     ops.extend(compress_verb_ops(exe_path, "Directory"));
 
     // 2) 폴더 빈 곳 우클릭 "장문집 열기" (배경은 %V가 현재 폴더)
-    let bg_key = key(&format!(r"Directory\Background\shell\{VERB_OPEN_BACKGROUND}"));
+    let bg_key = key(&format!(
+        r"Directory\Background\shell\{VERB_OPEN_BACKGROUND}"
+    ));
     ops.push(set(bg_key.clone(), None, LABEL_OPEN.to_string()));
     ops.push(set(bg_key.clone(), Some("Icon"), format!("{exe_path},0")));
     ops.push(set(
@@ -129,7 +133,11 @@ pub fn plan_register(exe_path: &str) -> Result<Vec<RegOp>, PlanError> {
 
     // 3) ProgID 본체 + 아이콘
     let progid_key = key(PROG_ID);
-    ops.push(set(progid_key.clone(), None, LABEL_ARCHIVE_TYPE.to_string()));
+    ops.push(set(
+        progid_key.clone(),
+        None,
+        LABEL_ARCHIVE_TYPE.to_string(),
+    ));
     ops.push(set(
         format!(r"{progid_key}\DefaultIcon"),
         None,
@@ -146,7 +154,11 @@ pub fn plan_register(exe_path: &str) -> Result<Vec<RegOp>, PlanError> {
     ));
 
     let extract_key = format!(r"{progid_key}\shell\{VERB_EXTRACT_SMART}");
-    ops.push(set(extract_key.clone(), None, LABEL_EXTRACT_SMART.to_string()));
+    ops.push(set(
+        extract_key.clone(),
+        None,
+        LABEL_EXTRACT_SMART.to_string(),
+    ));
     ops.push(set(
         extract_key.clone(),
         Some("Icon"),
@@ -167,6 +179,57 @@ pub fn plan_register(exe_path: &str) -> Result<Vec<RegOp>, PlanError> {
         ));
     }
 
+    // 6) Windows 설정 > 기본 앱 목록에 장문집이 뜨도록 Capabilities 등록.
+    //    기본 앱 강제 지정(UserChoice)은 Windows 정책상 불가하며,
+    //    사용자가 설정에서 확장자별로 직접 고를 수 있게만 한다.
+    ops.push(set(
+        CAPABILITIES_KEY.to_string(),
+        Some("ApplicationName"),
+        "장문집".to_string(),
+    ));
+    ops.push(set(
+        CAPABILITIES_KEY.to_string(),
+        Some("ApplicationDescription"),
+        "광고 없이 가벼운 압축 프로그램".to_string(),
+    ));
+    ops.push(set(
+        CAPABILITIES_KEY.to_string(),
+        Some("ApplicationIcon"),
+        format!("{exe_path},0"),
+    ));
+    for ext in ARCHIVE_EXTENSIONS {
+        ops.push(set(
+            format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+            Some(&format!(".{ext}")),
+            PROG_ID.to_string(),
+        ));
+    }
+    ops.push(set(
+        REGISTERED_APPLICATIONS_KEY.to_string(),
+        Some(APP_REGISTRY_NAME),
+        CAPABILITIES_KEY.to_string(),
+    ));
+
+    // 7) "연결 프로그램" 목록용 Applications 등록 (단일 EXE도 후보로 표시)
+    let app_key = key(r"Applications\jangmunzip.exe");
+    ops.push(set(
+        app_key.clone(),
+        Some("FriendlyAppName"),
+        "장문집".to_string(),
+    ));
+    ops.push(set(
+        format!(r"{app_key}\shell\open\command"),
+        None,
+        shell_command(exe_path, "--open", "%1"),
+    ));
+    for ext in ARCHIVE_EXTENSIONS {
+        ops.push(set(
+            format!(r"{app_key}\SupportedTypes"),
+            Some(&format!(".{ext}")),
+            String::new(),
+        ));
+    }
+
     Ok(ops)
 }
 
@@ -181,9 +244,21 @@ pub fn plan_unregister() -> Vec<RegOp> {
             key: key(&format!(r"Directory\shell\{VERB_COMPRESS}")),
         },
         RegOp::DeleteKey {
-            key: key(&format!(r"Directory\Background\shell\{VERB_OPEN_BACKGROUND}")),
+            key: key(&format!(
+                r"Directory\Background\shell\{VERB_OPEN_BACKGROUND}"
+            )),
         },
         RegOp::DeleteKey { key: key(PROG_ID) },
+        RegOp::DeleteKey {
+            key: r"Software\JangmunZip".to_string(),
+        },
+        RegOp::DeleteKey {
+            key: key(r"Applications\jangmunzip.exe"),
+        },
+        RegOp::DeleteValue {
+            key: REGISTERED_APPLICATIONS_KEY.to_string(),
+            name: APP_REGISTRY_NAME.to_string(),
+        },
     ];
     for ext in ARCHIVE_EXTENSIONS {
         ops.push(RegOp::DeleteValue {
@@ -238,8 +313,9 @@ mod tests {
     #[test]
     fn register_plan_exact_keys_and_values() {
         let ops = plan_register(EXE).unwrap();
-        // 압축 verb 4+4, 배경 3, ProgID 2, open 2, extract-smart 3, 확장자 12 = 30
-        assert_eq!(ops.len(), 30);
+        // 압축 verb 4+4, 배경 3, ProgID 2, open 2, extract-smart 3, 확장자 12,
+        // Capabilities 3+12, RegisteredApplications 1, Applications 2+12 = 60
+        assert_eq!(ops.len(), 60);
         assert!(ops.iter().all(|op| matches!(op, RegOp::SetValue { .. })));
 
         let file_verb = r"Software\Classes\*\shell\JangmunZip.Compress";
@@ -301,11 +377,56 @@ mod tests {
     }
 
     #[test]
+    fn register_plan_default_apps_capabilities() {
+        let ops = plan_register(EXE).unwrap();
+        assert_eq!(
+            find_set(&ops, CAPABILITIES_KEY, Some("ApplicationName")),
+            Some("장문집")
+        );
+        for ext in ARCHIVE_EXTENSIONS {
+            assert_eq!(
+                find_set(
+                    &ops,
+                    &format!(r"{CAPABILITIES_KEY}\FileAssociations"),
+                    Some(&format!(".{ext}"))
+                ),
+                Some(PROG_ID),
+                "확장자 .{ext}"
+            );
+            assert_eq!(
+                find_set(
+                    &ops,
+                    r"Software\Classes\Applications\jangmunzip.exe\SupportedTypes",
+                    Some(&format!(".{ext}"))
+                ),
+                Some("")
+            );
+        }
+        assert_eq!(
+            find_set(&ops, REGISTERED_APPLICATIONS_KEY, Some(APP_REGISTRY_NAME)),
+            Some(CAPABILITIES_KEY)
+        );
+        assert_eq!(
+            find_set(
+                &ops,
+                r"Software\Classes\Applications\jangmunzip.exe\shell\open\command",
+                None
+            ),
+            Some(r#""C:\Program Files\JangmunZip\jangmunzip.exe" --open "%1""#)
+        );
+    }
+
+    #[test]
     fn register_plan_never_touches_hklm_or_userchoice() {
         let ops = plan_register(EXE).unwrap();
         for op in &ops {
             if let RegOp::SetValue { key, .. } = op {
-                assert!(key.starts_with(r"Software\Classes\"), "{key}");
+                assert!(
+                    key.starts_with(r"Software\Classes\")
+                        || key.starts_with(r"Software\JangmunZip")
+                        || key == r"Software\RegisteredApplications",
+                    "{key}"
+                );
                 assert!(!key.contains("UserChoice"), "{key}");
                 assert!(!key.contains("HKEY_LOCAL_MACHINE"), "{key}");
             }
@@ -325,8 +446,8 @@ mod tests {
     #[test]
     fn unregister_plan_only_own_keys() {
         let ops = plan_unregister();
-        // DeleteKey 4 + DeleteValue 12 = 16
-        assert_eq!(ops.len(), 16);
+        // DeleteKey 6 + DeleteValue 13 = 19
+        assert_eq!(ops.len(), 19);
         let delete_keys: Vec<&str> = ops
             .iter()
             .filter_map(|op| match op {
@@ -341,13 +462,19 @@ mod tests {
                 r"Software\Classes\Directory\shell\JangmunZip.Compress",
                 r"Software\Classes\Directory\Background\shell\JangmunZip.Open",
                 r"Software\Classes\JangmunZip.Archive",
+                r"Software\JangmunZip",
+                r"Software\Classes\Applications\jangmunzip.exe",
             ]
         );
         for op in &ops {
             match op {
                 RegOp::DeleteValue { key, name } => {
-                    assert!(key.ends_with(r"\OpenWithProgids"), "{key}");
-                    assert_eq!(name, "JangmunZip.Archive");
+                    assert!(
+                        key.ends_with(r"\OpenWithProgids")
+                            || key == r"Software\RegisteredApplications",
+                        "{key}"
+                    );
+                    assert!(name == "JangmunZip.Archive" || name == "JangmunZip");
                 }
                 RegOp::DeleteKey { key } => assert!(!key.contains("UserChoice")),
                 RegOp::SetValue { .. } => panic!("해제 계획에 SetValue 금지"),

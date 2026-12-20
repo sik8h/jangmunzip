@@ -18,8 +18,8 @@
 //! Parsed but not extracted yet (returns `Error::Unsupported`):
 //! solid + encryption.
 
-mod crypto;
 pub mod cp949;
+mod crypto;
 pub use cp949::{decode_cp949, decode_shift_jis, decode_single_byte};
 
 use std::fmt;
@@ -28,12 +28,26 @@ use std::io::Read;
 #[derive(Debug)]
 pub enum Error {
     NotArchive(&'static str),
-    UnsupportedVersion { kind: &'static str, version: i64 },
-    Truncated { at: usize, want: usize },
+    UnsupportedVersion {
+        kind: &'static str,
+        version: i64,
+    },
+    Truncated {
+        at: usize,
+        want: usize,
+    },
     Invalid(&'static str),
     Unsupported(String),
-    SizeMismatch { name: String, expected: u64, actual: u64 },
-    CrcMismatch { name: String, expected: u32, actual: u32 },
+    SizeMismatch {
+        name: String,
+        expected: u64,
+        actual: u64,
+    },
+    CrcMismatch {
+        name: String,
+        expected: u32,
+        actual: u32,
+    },
     Codec(String),
     /// Entry is encrypted but no password was supplied.
     PasswordRequired,
@@ -53,10 +67,18 @@ impl fmt::Display for Error {
             }
             Error::Invalid(m) => write!(f, "invalid archive: {m}"),
             Error::Unsupported(m) => write!(f, "unsupported: {m}"),
-            Error::SizeMismatch { name, expected, actual } => {
+            Error::SizeMismatch {
+                name,
+                expected,
+                actual,
+            } => {
                 write!(f, "{name}: size {actual} != expected {expected}")
             }
-            Error::CrcMismatch { name, expected, actual } => {
+            Error::CrcMismatch {
+                name,
+                expected,
+                actual,
+            } => {
                 write!(f, "{name}: crc32 {actual:08X} != expected {expected:08X}")
             }
             Error::Codec(m) => write!(f, "codec error: {m}"),
@@ -141,11 +163,14 @@ impl<'a> R<'a> {
         R { d, p: 0 }
     }
     fn read(&mut self, n: usize) -> Result<&'a [u8]> {
-        let end = self.p.checked_add(n).ok_or(Error::Invalid("offset overflow"))?;
-        let b = self
-            .d
-            .get(self.p..end)
-            .ok_or(Error::Truncated { at: self.p, want: n })?;
+        let end = self
+            .p
+            .checked_add(n)
+            .ok_or(Error::Invalid("offset overflow"))?;
+        let b = self.d.get(self.p..end).ok_or(Error::Truncated {
+            at: self.p,
+            want: n,
+        })?;
         self.p = end;
         Ok(b)
     }
@@ -182,7 +207,11 @@ pub fn crc32(data: &[u8]) -> u32 {
             let mut c = i as u32;
             let mut k = 0;
             while k < 8 {
-                c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+                c = if c & 1 != 0 {
+                    0xEDB88320 ^ (c >> 1)
+                } else {
+                    c >> 1
+                };
                 k += 1;
             }
             t[i] = c;
@@ -267,17 +296,14 @@ fn decompress(method: Method, raw: &[u8], uncompressed_size: u64) -> Result<Vec<
             // the caller verifies exact size and CRC32 afterwards.
             let max_output = usize::try_from(uncompressed_size)
                 .map_err(|_| Error::Invalid("uncompressed size overflow"))?;
-            let (data, decoder_crc) =
-                jangmunzip_azo::decompress_limited(raw, max_output)
-                    .map_err(|e| Error::Codec(format!("azo: {e}")))?;
+            let (data, decoder_crc) = jangmunzip_azo::decompress_limited(raw, max_output)
+                .map_err(|e| Error::Codec(format!("azo: {e}")))?;
             if crc32(&data) != decoder_crc {
                 return Err(Error::Codec("azo: decoder crc32 mismatch".into()));
             }
             out = data;
         }
-        Method::Unknown(v) => {
-            return Err(Error::Unsupported(format!("compression method {v}")))
-        }
+        Method::Unknown(v) => return Err(Error::Unsupported(format!("compression method {v}"))),
     }
     Ok(out)
 }
@@ -328,7 +354,10 @@ fn parse_egg_volume(data: &[u8]) -> Result<EggVolume<'_>> {
     }
     let version = r.i16()?;
     if version != 256 {
-        return Err(Error::UnsupportedVersion { kind: "EGG", version: version as i64 });
+        return Err(Error::UnsupportedVersion {
+            kind: "EGG",
+            version: version as i64,
+        });
     }
     let header_id = r.i32()?;
     r.i32()?; // reserved
@@ -347,7 +376,12 @@ fn parse_egg_volume(data: &[u8]) -> Result<EggVolume<'_>> {
             _ => break, // END_MAGIC or unknown: header chain ends here
         }
     }
-    Ok(EggVolume { header_id, next_id, solid, body: &data[r.p..] })
+    Ok(EggVolume {
+        header_id,
+        next_id,
+        solid,
+        body: &data[r.p..],
+    })
 }
 
 fn parse_block(r: &mut R) -> Result<Block> {
@@ -358,7 +392,12 @@ fn parse_block(r: &mut R) -> Result<Block> {
             let compressed_size = nonneg(r.i32()? as i64, "negative compressed size")?;
             let crc = r.u32()?;
             r.read(4)?; // unknown, consumed by EggDotNet BlockHeader
-            return Ok(Block { method, compressed_size, crc32: crc, data_pos: r.p });
+            return Ok(Block {
+                method,
+                compressed_size,
+                crc32: crc,
+                data_pos: r.p,
+            });
         }
     }
     Err(Error::Invalid("block header not found"))
@@ -398,8 +437,7 @@ impl Archive {
             if ordered.len() != vols.len() {
                 return Err(Error::Invalid("extra volumes not in split chain"));
             }
-            let mut taken: Vec<Option<EggVolume>> =
-                vols.into_iter().map(Some).collect();
+            let mut taken: Vec<Option<EggVolume>> = vols.into_iter().map(Some).collect();
             vols = ordered
                 .into_iter()
                 .map(|i| taken[i].take().unwrap())
@@ -444,18 +482,14 @@ impl Archive {
                 match r.u32()? {
                     FILE_MAGIC => {
                         r.i32()?;
-                        entry.uncompressed_size =
-                            nonneg(r.i64()?, "negative uncompressed size")?;
+                        entry.uncompressed_size = nonneg(r.i64()?, "negative uncompressed size")?;
                         inside = true;
                     }
                     FILENAME_MAGIC => {
                         let flag = r.u8()?;
-                        let size = nonneg(r.i16()? as i64, "negative filename size")?
-                            as usize;
+                        let size = nonneg(r.i16()? as i64, "negative filename size")? as usize;
                         if flag & 4 != 0 {
-                            return Err(Error::Unsupported(
-                                "encrypted filename".into(),
-                            ));
+                            return Err(Error::Unsupported("encrypted filename".into()));
                         }
                         if flag & 8 != 0 {
                             entry.codepage = r.i16()? as u16;
@@ -473,23 +507,20 @@ impl Archive {
                     }
                     ENCRYPT_MAGIC => {
                         r.u8()?;
-                        let size = nonneg(r.i16()? as i64, "negative encrypt size")?
-                            as usize;
+                        let size = nonneg(r.i16()? as i64, "negative encrypt size")? as usize;
                         let buf = r.read(size)?;
                         let method = buf.first().copied();
                         entry.encryption = method;
                         // Parameter layout per EggDotNet: header + trailer.
                         let split = match method {
-                            Some(0) => Some((12, 4)),       // ZipCrypto
+                            Some(0) => Some((12, 4)),            // ZipCrypto
                             Some(1) | Some(5) => Some((10, 10)), // AES/LEA-128
                             Some(2) | Some(6) => Some((18, 10)), // AES/LEA-256
                             _ => None,
                         };
                         if let Some((h, f)) = split {
                             if buf.len() != 1 + h + f {
-                                return Err(Error::Invalid(
-                                    "encrypt parameter size",
-                                ));
+                                return Err(Error::Invalid("encrypt parameter size"));
                             }
                             entry.enc_header = buf[1..1 + h].to_vec();
                             entry.enc_footer = buf[1 + h..1 + h + f].to_vec();
@@ -497,8 +528,7 @@ impl Archive {
                     }
                     COMMENT_MAGIC => {
                         r.u8()?;
-                        let size = nonneg(r.i16()? as i64, "negative comment size")?
-                            as usize;
+                        let size = nonneg(r.i16()? as i64, "negative comment size")? as usize;
                         let text = decode_name(r.read(size)?, 65001)?;
                         if inside {
                             entry.comment = text;
@@ -508,8 +538,7 @@ impl Archive {
                     }
                     DUMMY_MAGIC => {
                         r.u8()?;
-                        let size = nonneg(r.i16()? as i64, "negative dummy size")?
-                            as usize;
+                        let size = nonneg(r.i16()? as i64, "negative dummy size")? as usize;
                         r.read(size)?;
                     }
                     END_MAGIC => break,
@@ -573,7 +602,10 @@ impl Archive {
         }
         let version = r.i16()?;
         if version != 10 {
-            return Err(Error::UnsupportedVersion { kind: "ALZ", version: version as i64 });
+            return Err(Error::UnsupportedVersion {
+                kind: "ALZ",
+                version: version as i64,
+            });
         }
         r.i16()?; // header id
         let mut arc = Archive {
@@ -613,7 +645,11 @@ impl Archive {
                 let info = r.read(rfs * 2 + 6)?;
                 let method_val = i16::from_le_bytes(info[0..2].try_into().unwrap());
                 // EggDotNet mapping: 2 -> deflate, anything else -> store.
-                entry.method = if method_val == 2 { Method::Deflate } else { Method::Store };
+                entry.method = if method_val == 2 {
+                    Method::Deflate
+                } else {
+                    Method::Store
+                };
                 entry.crc32 = u32::from_le_bytes(info[2..6].try_into().unwrap());
                 let comp = i64::from_le_bytes({
                     let mut b = [0u8; 8];
@@ -645,10 +681,9 @@ impl Archive {
                 }
             };
             entry.data_pos = r.p;
-            let end = r
-                .p
-                .checked_add(entry.compressed_size as usize)
-                .ok_or(Error::Invalid("offset overflow"))?;
+            let end =
+                r.p.checked_add(entry.compressed_size as usize)
+                    .ok_or(Error::Invalid("offset overflow"))?;
             if end > data.len() {
                 return Err(Error::Truncated {
                     at: entry.data_pos,
@@ -665,9 +700,10 @@ impl Archive {
         let end = pos
             .checked_add(size as usize)
             .ok_or(Error::Invalid("offset overflow"))?;
-        self.data
-            .get(pos..end)
-            .ok_or(Error::Truncated { at: pos, want: size as usize })
+        self.data.get(pos..end).ok_or(Error::Truncated {
+            at: pos,
+            want: size as usize,
+        })
     }
 
     /// Extract one entry, verifying size and CRC32 (when present).
@@ -678,11 +714,7 @@ impl Archive {
     }
 
     /// Extract one entry with an optional password (UTF-8 bytes).
-    pub fn extract_with_password(
-        &self,
-        entry: &Entry,
-        password: Option<&str>,
-    ) -> Result<Vec<u8>> {
+    pub fn extract_with_password(&self, entry: &Entry, password: Option<&str>) -> Result<Vec<u8>> {
         if self.is_solid {
             let all = self.extract_solid()?;
             let idx = self
@@ -736,11 +768,7 @@ impl Archive {
                         &entry.enc_footer,
                         raw,
                     )?,
-                    other => {
-                        return Err(Error::Unsupported(format!(
-                            "encryption method {other}"
-                        )))
-                    }
+                    other => return Err(Error::Unsupported(format!("encryption method {other}"))),
                 };
                 &plain
             }
@@ -759,7 +787,11 @@ impl Archive {
                 "solid + encryption (no EggDotNet code path)".into(),
             ));
         }
-        let total: u64 = self.entries.iter().map(|e| e.uncompressed_size).fold(0u64, u64::saturating_add);
+        let total: u64 = self
+            .entries
+            .iter()
+            .map(|e| e.uncompressed_size)
+            .fold(0u64, u64::saturating_add);
         let raw = self.raw(blk.data_pos, blk.compressed_size)?;
         let whole = decompress(blk.method, raw, total)?;
         if whole.len() as u64 != total {

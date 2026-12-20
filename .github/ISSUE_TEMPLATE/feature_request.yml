@@ -2,15 +2,29 @@ name: 기능 제안
 description: 있으면 좋을 기능을 제안할 때
 labels: [enhancement]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        참고: 광고·계정·추적·네트워크 호출, ALZ/EGG/RAR 압축 생성,
+        자체 포맷, 클라우드 동기화는 만들지 않습니다.
+        자세한 원칙은
+        [CONTRIBUTING.md](https://github.com/sik8h/jangmunzip/blob/main/CONTRIBUTING.md)를
+        봐 주세요.
   - type: textarea
     id: what
     attributes:
       label: 어떤 기능인가요?
-      description: "참고: 광고·계정·추적, ALZ/EGG/RAR 압축 생성은 만들지 않습니다."
     validations:
       required: true
   - type: textarea
     id: why
     attributes:
       label: 왜 필요한가요?
-      description: 어떤 상황에서 쓰는지 적어 주세요.
+      description: 어떤 상황에서 쓰는지, 지금은 어떻게 우회하는지 적어 주세요.
+    validations:
+      required: true
+  - type: textarea
+    id: alternative
+    attributes:
+      label: 생각해 본 다른 방법
+      description: 더 단순한 대안이 있으면 함께 적어 주세요.

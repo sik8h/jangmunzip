@@ -2,11 +2,18 @@ name: 버그 신고
 description: 압축·해제가 안 되거나 화면이 이상할 때
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        보안 취약점은 공개 이슈로 올리지 마시고
+        [SECURITY.md](https://github.com/sik8h/jangmunzip/blob/main/SECURITY.md)의
+        비공개 신고 경로를 이용해 주세요.
+        개인정보나 업무 자료가 든 압축 파일은 첨부하지 마세요.
   - type: input
     id: version
     attributes:
       label: 장문집 버전
-      placeholder: 예) 0.1.0
+      placeholder: 예) 0.1.1
     validations:
       required: true
   - type: dropdown
@@ -20,9 +27,20 @@ body:
     id: what
     attributes:
       label: 무슨 일이 일어났나요?
-      description: 어떤 파일을 어떻게 열었고, 어떤 오류가 떴는지 적어 주세요. 개인정보가 든 파일은 올리지 마세요.
+      description: 어떤 파일을 어떻게 열었고, 어떤 오류가 떴는지 적어 주세요.
     validations:
       required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: 어떻게 되기를 기대했나요?
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: 재현 방법
+      description: >
+        순서대로 적어 주세요. 개인정보가 없는 최소 샘플 파일이 있으면
+        첨부해 주세요. 암호가 걸린 파일은 비밀번호를 적지 마세요.
   - type: input
     id: os
     attributes:

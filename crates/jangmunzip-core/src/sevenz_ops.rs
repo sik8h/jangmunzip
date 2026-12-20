@@ -4,15 +4,14 @@
 //! library's bulk extractor.
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use sevenz_rust2::{ArchiveEntry, ArchiveReader, ArchiveWriter, Password};
 
 use crate::{
-    cleanup_created, create_new_file, enclosed_path, ensure_dest_dir, ensure_parent_dirs,
-    formats, publish_no_overwrite, unique_temp_sibling, validate_output_name, ArchiveInput,
-    Error, Result,
+    cleanup_created, create_new_file, enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats,
+    publish_no_overwrite, unique_temp_sibling, validate_output_name, ArchiveInput, Error, Result,
 };
 use std::collections::HashSet;
 
@@ -46,8 +45,9 @@ fn create_7z_inner(inputs: &[ArchiveInput], output: &Path) -> Result<()> {
     let mut writer = ArchiveWriter::create(output).map_err(sevenz_err)?;
     writer.set_encrypt_header(false);
     for input in inputs {
+        writer.set_content_methods(crate::archive_ops::sevenz_methods(1, input, None));
         let entry = ArchiveEntry::from_path(&input.source, input.name.clone());
-        let src = File::open(&input.source)?;
+        let src = BufReader::with_capacity(256 << 10, File::open(&input.source)?);
         writer
             .push_archive_entry(entry, Some(src))
             .map_err(sevenz_err)?;
@@ -60,8 +60,7 @@ fn create_7z_inner(inputs: &[ArchiveInput], output: &Path) -> Result<()> {
 /// Returns the extracted file paths. Unsafe entry paths abort extraction.
 pub fn extract_7z(archive: &Path, dest: &Path) -> Result<Vec<PathBuf>> {
     ensure_dest_dir(dest)?;
-    let mut reader =
-        ArchiveReader::open(archive, Password::empty()).map_err(sevenz_err)?;
+    let mut reader = ArchiveReader::open(archive, Password::empty()).map_err(sevenz_err)?;
     // H1/M3 declared guard.
     let lim = formats::Limits::default();
     if reader.archive().files.len() > lim.max_entries {

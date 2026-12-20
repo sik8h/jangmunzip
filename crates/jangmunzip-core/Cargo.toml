@@ -7,13 +7,16 @@ description = "JangmunZip core: archive codecs and Korean filename recovery (UI-
 
 [features]
 # 암호 압축 방식 선택(용량 실측 후 확정): 기본은 7Z AES-256 (ZIP AES보다 34,176B 작음, thin LTO 기준).
+# zip-aes는 ZIP 암호 "압축" 게이트일 뿐이다. 암호 ZIP(AES) "해제"는
+# 아래 zip 의존성의 aes-crypto로 항상 켜져 있다(2026-12-20).
 default = ["sevenz-aes"]
-zip-aes = ["zip/aes-crypto"]
+zip-aes = []
 sevenz-aes = ["sevenz-rust2/aes256"]
 
 [dependencies]
-# ZIP read/write, Deflate only for the spike (AES etc. decided later).
-zip = { version = "9", default-features = false, features = ["deflate"] }
+# ZIP read/write: Deflate + WinZip AES 해제(aes-crypto).
+# aes/hmac/pbkdf2/sha1은 sevenz-aes와 공유되는 의존성이라 추가 부담이 작다.
+zip = { version = "9", default-features = false, features = ["deflate", "aes-crypto"] }
 # 7Z read/write (LZMA2). No AES/BZip2/PPMd in the spike build.
 sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util"] }
 # CP949 decoding: own table in jangmunzip-alz-egg::cp949 (size).

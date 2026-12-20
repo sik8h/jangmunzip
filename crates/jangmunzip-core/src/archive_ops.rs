@@ -3,7 +3,7 @@
 //! returning `false` from it cancels the operation.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use crate::filename::recover_filename;
@@ -11,8 +11,8 @@ use crate::motw;
 use crate::{
     alz_egg, canonical_entry_key, cleanup_created, create_new_file, create_unique_dir,
     enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats, publish_no_overwrite,
-    replace_file, shell,
-    unique_temp_sibling, validate_component, validate_output_name, ArchiveInput, Error, Result,
+    replace_file, shell, unique_temp_sibling, validate_component, validate_output_name,
+    ArchiveInput, Error, Result,
 };
 use std::collections::HashSet;
 
@@ -86,9 +86,7 @@ fn prepare_target(out_path: &Path, policy: OverwritePolicy) -> Result<TargetActi
     match std::fs::symlink_metadata(out_path) {
         Err(_) => Ok(TargetAction::WriteNew),
         Ok(md) => match policy {
-            OverwritePolicy::Refuse => {
-                Err(Error::AlreadyExists(out_path.display().to_string()))
-            }
+            OverwritePolicy::Refuse => Err(Error::AlreadyExists(out_path.display().to_string())),
             OverwritePolicy::Skip => Ok(TargetAction::Skip),
             OverwritePolicy::Overwrite => {
                 if md.file_type().is_symlink() || md.is_dir() {
@@ -181,6 +179,17 @@ fn cancelled() -> Error {
 
 fn other_err(msg: String) -> Error {
     Error::Zip(msg)
+}
+
+/// Map ZIP errors, preserving the password signal for the UI prompt.
+/// WinZip AES (and ZipCrypto) wrong passwords surface from
+/// `by_index_decrypt` as `InvalidPassword`; without this mapping the
+/// UI would show a raw codec error instead of re-prompting.
+fn zip_err(e: zip::result::ZipError) -> Error {
+    match e {
+        zip::result::ZipError::InvalidPassword => Error::WrongPassword,
+        other => Error::Zip(other.to_string()),
+    }
 }
 
 /// Map ALZ/EGG errors, preserving the password signals for the UI prompt.
@@ -428,10 +437,7 @@ fn parse_alz_egg(path: &Path, format: Format) -> Result<alz_egg::Archive> {
             if total > archive_bytes_cap() {
                 return Err(Error::Bomb("archive exceeds size limit".into()));
             }
-            let datas: Vec<Vec<u8>> = vols
-                .iter()
-                .map(std::fs::read)
-                .collect::<io::Result<_>>()?;
+            let datas: Vec<Vec<u8>> = vols.iter().map(std::fs::read).collect::<io::Result<_>>()?;
             let refs: Vec<&[u8]> = datas.iter().map(|d| d.as_slice()).collect();
             alz_egg::Archive::parse_egg(&refs).map_err(|e| other_err(e.to_string()))
         }
@@ -441,14 +447,14 @@ fn parse_alz_egg(path: &Path, format: Format) -> Result<alz_egg::Archive> {
 
 pub fn list_archive(path: &Path) -> Result<ArchiveListing> {
     if let Some(joined) = join_split_volumes(path)? {
-        let format = detect_format(path)
-            .ok_or_else(|| other_err("지원하지 않는 파일 형식입니다".into()))?;
+        let format =
+            detect_format(path).ok_or_else(|| other_err("지원하지 않는 파일 형식입니다".into()))?;
         let mut listing = list_archive_inner(&joined.path, format)?;
         listing.split = true;
         return Ok(listing);
     }
-    let format = detect_format(path)
-        .ok_or_else(|| other_err("지원하지 않는 파일 형식입니다".into()))?;
+    let format =
+        detect_format(path).ok_or_else(|| other_err("지원하지 않는 파일 형식입니다".into()))?;
     list_archive_inner(path, format)
 }
 
@@ -484,14 +490,7 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
                         .unwrap_or(false),
                     modified: entry
                         .last_modified()
-                        .map(|d| {
-                            format!(
-                                "{:04}-{:02}-{:02}",
-                                d.year(),
-                                d.month(),
-                                d.day()
-                            )
-                        })
+                        .map(|d| format!("{:04}-{:02}-{:02}", d.year(), d.month(), d.day()))
                         .unwrap_or_default(),
                     name,
                 });
@@ -499,11 +498,8 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
             out
         }
         Format::SevenZ => {
-            let reader = sevenz_rust2::ArchiveReader::open(
-                path,
-                sevenz_rust2::Password::empty(),
-            )
-            .map_err(|e| Error::SevenZ(e.to_string()))?;
+            let reader = sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::empty())
+                .map_err(|e| Error::SevenZ(e.to_string()))?;
             if reader.archive().files.len() > limits().max_entries {
                 return Err(Error::Bomb(format!(
                     "entry count {} exceeds limit {}",
@@ -511,8 +507,8 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
                     limits().max_entries
                 )));
             }
-            encrypted = (0..reader.archive().files.len())
-                .any(|i| reader.archive().is_file_encrypted(i));
+            encrypted =
+                (0..reader.archive().files.len()).any(|i| reader.archive().is_file_encrypted(i));
             reader
                 .archive()
                 .files
@@ -587,7 +583,10 @@ fn list_archive_inner(path: &Path, format: Format) -> Result<ArchiveListing> {
         }
         _ => unreachable!(),
     };
-    let total_size: u64 = entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
+    let total_size: u64 = entries
+        .iter()
+        .map(|e| e.size)
+        .fold(0u64, u64::saturating_add);
     let mut warnings = Vec::new();
     let packed = packed_size(path, format).unwrap_or(0);
     let lim = limits();
@@ -638,7 +637,6 @@ fn wanted(selected: Option<&[String]>, name: &str) -> bool {
         }
     }
 }
-
 
 /// H1/M3: declared-size bomb guard + duplicate policy, unified with
 /// formats::Limits. Runs before any file is written.
@@ -1005,11 +1003,7 @@ fn copy_with_progress(
     }
 }
 
-fn ensure_entry_dir(
-    dest: &Path,
-    out_path: &Path,
-    created_dirs: &mut Vec<PathBuf>,
-) -> Result<()> {
+fn ensure_entry_dir(dest: &Path, out_path: &Path, created_dirs: &mut Vec<PathBuf>) -> Result<()> {
     ensure_parent_dirs(dest, out_path, created_dirs)?;
     match std::fs::symlink_metadata(out_path) {
         Ok(md) => {
@@ -1045,16 +1039,12 @@ fn extract_zip_sel(
     let mut extracted = Vec::new();
     for i in 0..zip.len() {
         let mut entry = match password {
-            Some(pw) => zip
-                .by_index_decrypt(i, pw.as_bytes())
-                .map_err(|e| Error::Zip(e.to_string()))?,
+            Some(pw) => zip.by_index_decrypt(i, pw.as_bytes()).map_err(zip_err)?,
             None => {
                 // by_index refuses encrypted entries outright; check
                 // the raw metadata first for the prompt signal.
                 let raw = zip.by_index_raw(i).map_err(|e| Error::Zip(e.to_string()))?;
-                if raw.encrypted()
-                    && wanted(selected, &recover_filename(raw.name_raw(), false))
-                {
+                if raw.encrypted() && wanted(selected, &recover_filename(raw.name_raw(), false)) {
                     return Err(Error::PasswordRequired);
                 }
                 drop(raw);
@@ -1088,7 +1078,19 @@ fn extract_zip_sel(
             guard,
             created_files,
             created_dirs,
-        )?;
+        )
+        .map_err(|e| match e {
+            // WinZip AES: the 2-byte verification value can pass by
+            // chance (1/65536) with a wrong password; the HMAC-SHA1
+            // authentication code checked at EOF is the real gate.
+            Error::Io(ref io_err)
+                if io_err.kind() == io::ErrorKind::InvalidData
+                    && io_err.to_string().contains("authentication code") =>
+            {
+                Error::WrongPassword
+            }
+            other => other,
+        })?;
         prog.done_entries += 1;
         if wrote {
             extracted.push(out_path);
@@ -1114,8 +1116,8 @@ fn extract_7z_sel(
         Some(pw) => sevenz_rust2::Password::new(pw),
         None => sevenz_rust2::Password::empty(),
     };
-    let mut reader = sevenz_rust2::ArchiveReader::open(path, pw)
-        .map_err(|e| Error::SevenZ(e.to_string()))?;
+    let mut reader =
+        sevenz_rust2::ArchiveReader::open(path, pw).map_err(|e| Error::SevenZ(e.to_string()))?;
     let mut extracted = Vec::new();
     let mut failure: Option<Error> = None;
     let dest_buf = dest.to_path_buf();
@@ -1216,8 +1218,7 @@ fn extract_alz_egg_sel(
             total = total.saturating_add(e.uncompressed_size);
         }
         let packed = packed_size(path, format);
-        formats::check_declared(packed, total, &lim)
-            .map_err(|e| Error::Bomb(e.to_string()))?;
+        formats::check_declared(packed, total, &lim).map_err(|e| Error::Bomb(e.to_string()))?;
         let all = archive
             .extract_all_with_password(password)
             .map_err(alz_egg_err)?;
@@ -1282,8 +1283,10 @@ fn extract_alz_egg_sel(
     Ok(extracted)
 }
 
-/// RAR/TAR family/ISO: formats crate extracts whole archives; for a
-/// selection we extract to a temp dir and move only the wanted files.
+/// RAR/TAR family/ISO: formats crate의 선택 콜백으로 선택 항목만
+/// 목적지에 직접 쓴다. 임시 폴더에 전체를 먼저 푸는 경로는 없다.
+/// 덮어쓰기 정책은 콜백이 항목별로 결정한다(Skip은 쓰지 않고,
+/// Replace는 임시 형제 파일에 쓴 뒤 성공 후 교체).
 #[allow(clippy::too_many_arguments)]
 fn extract_formats_sel(
     path: &Path,
@@ -1297,100 +1300,150 @@ fn extract_formats_sel(
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
-    let run = |target: &Path| -> Result<formats::ExtractReport> {
-        let packed = std::fs::metadata(path).map(|m| m.len()).ok();
-        let report = match format {
-            Format::Rar => formats::extract_rar(path, target, password.map(|p| p.as_bytes()), &limits()),
-            Format::Iso => formats::extract_iso(path, target, &limits()),
-            Format::Tar => formats::extract_tar(File::open(path)?, target, packed, &limits()),
-            Format::TarGz => {
-                formats::extract_tar_gz(File::open(path)?, target, packed, &limits())
-            }
-            Format::TarBz2 => {
-                formats::extract_tar_bz2(File::open(path)?, target, packed, &limits())
-            }
-            Format::TarXz => {
-                formats::extract_tar_xz(File::open(path)?, target, packed, &limits())
-            }
-            Format::TarZst => {
-                formats::extract_tar_zst(File::open(path)?, target, packed, &limits())
-            }
+    let packed = std::fs::metadata(path).map(|m| m.len()).ok();
+    let dest_buf = dest.to_path_buf();
+    let selected_owned: Option<Vec<String>> = selected.map(|s| s.to_vec());
+    // Replace 항목: (임시 형제 파일, 최종 경로)
+    let mut replacements: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut skipped_selected = 0usize;
+
+    let report = {
+        let mut selector =
+            |meta: &formats::EntryMeta<'_>| -> formats::Result<formats::EntryDisposition> {
+                let name = crate::filename::compose_hangul(meta.name);
+                if !wanted(selected_owned.as_deref(), &name) {
+                    return Ok(formats::EntryDisposition::Skip);
+                }
+                let encode = |e: Error| -> formats::Error {
+                    match e {
+                        Error::AlreadyExists(p) => {
+                            formats::Error::Callback(format!("already-exists:{p}"))
+                        }
+                        Error::UnsafePath(m) => formats::Error::Callback(format!("unsafe:{m}")),
+                        other => formats::Error::Callback(other.to_string()),
+                    }
+                };
+                let target = enclosed_path(&dest_buf, &name).map_err(encode)?;
+                if meta.is_dir {
+                    ensure_entry_dir(&dest_buf, &target, created_dirs).map_err(encode)?;
+                    return Ok(formats::EntryDisposition::Skip);
+                }
+                prog.current_file = name.clone();
+                if !progress(prog) {
+                    return Err(formats::Error::Callback("cancelled".into()));
+                }
+                match prepare_target(&target, policy).map_err(encode)? {
+                    TargetAction::Skip => {
+                        skipped_selected += 1;
+                        prog.done_entries += 1;
+                        if !progress(prog) {
+                            return Err(formats::Error::Callback("cancelled".into()));
+                        }
+                        Ok(formats::EntryDisposition::Skip)
+                    }
+                    TargetAction::WriteNew => {
+                        ensure_parent_dirs(&dest_buf, &target, created_dirs).map_err(encode)?;
+                        created_files.push(target.clone());
+                        Ok(formats::EntryDisposition::WriteTo(target))
+                    }
+                    TargetAction::Replace => {
+                        ensure_parent_dirs(&dest_buf, &target, created_dirs).map_err(encode)?;
+                        let temp = unique_temp_sibling(&target);
+                        created_files.push(temp.clone());
+                        replacements.push((temp.clone(), target));
+                        Ok(formats::EntryDisposition::WriteTo(temp))
+                    }
+                }
+            };
+        let sel: formats::EntrySelector<'_> = &mut selector;
+        let result = match format {
+            Format::Rar => formats::extract_rar_with_selector(
+                path,
+                dest,
+                password.map(|p| p.as_bytes()),
+                &limits(),
+                Some(sel),
+            ),
+            Format::Iso => formats::extract_iso_with_selector(path, dest, &limits(), Some(sel)),
+            Format::Tar => formats::extract_tar_with_selector(
+                File::open(path)?,
+                dest,
+                packed,
+                &limits(),
+                Some(sel),
+            ),
+            Format::TarGz => formats::extract_tar_gz_with_selector(
+                File::open(path)?,
+                dest,
+                packed,
+                &limits(),
+                Some(sel),
+            ),
+            Format::TarBz2 => formats::extract_tar_bz2_with_selector(
+                File::open(path)?,
+                dest,
+                packed,
+                &limits(),
+                Some(sel),
+            ),
+            Format::TarXz => formats::extract_tar_xz_with_selector(
+                File::open(path)?,
+                dest,
+                packed,
+                &limits(),
+                Some(sel),
+            ),
+            Format::TarZst => formats::extract_tar_zst_with_selector(
+                File::open(path)?,
+                dest,
+                packed,
+                &limits(),
+                Some(sel),
+            ),
             _ => unreachable!(),
-        }
-        .map_err(|e| match e {
+        };
+        result.map_err(|e| match e {
             formats::Error::Bomb(m) => Error::Bomb(m),
             formats::Error::UnsafePath(m) => Error::UnsafePath(m),
-            other => other_err(other.to_string()),
-        })?;
-        Ok(report)
-    };
-
-    match selected {
-        None if policy == OverwritePolicy::Refuse => {
-            let report = run(dest)?;
-            // formats already refuses overwrites and cleans its own
-            // partials; record created files for outer cleanup.
-            for e in &report.entries {
-                if !e.is_dir {
-                    created_files.push(dest.join(&e.path));
+            formats::Error::Callback(m) => {
+                if m == "cancelled" {
+                    cancelled()
+                } else if let Some(p) = m.strip_prefix("already-exists:") {
+                    Error::AlreadyExists(p.to_string())
+                } else if let Some(u) = m.strip_prefix("unsafe:") {
+                    Error::UnsafePath(u.to_string())
+                } else {
+                    other_err(m)
                 }
             }
-            prog.done_bytes = report.total_bytes;
-            prog.done_entries = report.entries.iter().filter(|e| !e.is_dir).count();
-            progress(prog);
-            Ok(report
-                .entries
-                .into_iter()
-                .filter(|e| !e.is_dir)
-                .map(|e| dest.join(e.path))
-                .collect())
+            other => other_err(other.to_string()),
+        })?
+    };
+
+    // Replace 항목을 최종 경로로 교체한다. 실패하면 바깥 정리가
+    // 이번 실행이 만든 파일(임시 파일 포함)을 지운다.
+    let mut extracted = Vec::new();
+    for entry in &report.entries {
+        if entry.is_dir {
+            continue;
         }
-        _ => {
-            let list: Option<&[String]> = selected;
-            // H2: unpredictable unique temp dir, created by us only.
-            let tmp = create_unique_dir(&std::env::temp_dir(), "jangmunzip-sel-")?;
-            let result = (|| -> Result<Vec<PathBuf>> {
-                let report = run(&tmp)?;
-                let mut moved = Vec::new();
-                for entry in &report.entries {
-                    let rel = entry.path.to_string_lossy().replace('\\', "/");
-                    if !wanted(list, &rel) {
-                        continue;
-                    }
-                    let target = enclosed_path(dest, &rel)?;
-                    if entry.is_dir {
-                        ensure_entry_dir(dest, &target, created_dirs)?;
-                        continue;
-                    }
-                    prog.current_file = rel.clone();
-                    ensure_parent_dirs(dest, &target, created_dirs)?;
-                    let action = prepare_target(&target, policy)?;
-                    if action == TargetAction::Skip {
-                        prog.done_entries += 1;
-                        continue;
-                    }
-                    if action == TargetAction::Replace {
-                        replace_file(&tmp.join(&entry.path), &target)?;
-                    } else {
-                        // H4: hard-link publish fails if the target
-                        // appeared meanwhile (rename would replace).
-                        publish_no_overwrite(&tmp.join(&entry.path), &target)?;
-                    }
-                    created_files.push(target.clone());
-                    prog.done_bytes += entry.size;
-                    prog.done_entries += 1;
-                    if !progress(prog) {
-                        return Err(cancelled());
-                    }
-                    moved.push(target);
-                }
-                Ok(moved)
-            })();
-            // Only the directory we created above is removed.
-            let _ = std::fs::remove_dir_all(&tmp);
-            result
-        }
+        let final_path = match replacements
+            .iter()
+            .find(|(temp, _)| *temp == entry.written_path)
+        {
+            Some((temp, target)) => {
+                replace_file(temp, target)?;
+                created_files.push(target.clone());
+                target.clone()
+            }
+            None => entry.written_path.clone(),
+        };
+        extracted.push(final_path);
     }
+    prog.done_bytes = report.total_bytes;
+    prog.done_entries = report.entries.iter().filter(|e| !e.is_dir).count() + skipped_selected;
+    progress(prog);
+    Ok(extracted)
 }
 
 /// "알아서 풀기": plan with the shell rules, then extract next to the
@@ -1450,12 +1503,9 @@ pub fn smart_extract_with_password(
             shell::extract_smart::SplitInfo::NotSplit
         },
     };
-    let plan = shell::extract_smart::plan(
-        &info,
-        &existing,
-        &shell::extract_smart::Options::default(),
-    )
-    .map_err(|blocks| other_err(format!("해제를 시작할 수 없습니다: {blocks:?}")))?;
+    let plan =
+        shell::extract_smart::plan(&info, &existing, &shell::extract_smart::Options::default())
+            .map_err(|blocks| other_err(format!("해제를 시작할 수 없습니다: {blocks:?}")))?;
     let mut warnings: Vec<String> = plan
         .warnings
         .iter()
@@ -1789,6 +1839,136 @@ fn publish_split_volumes(
     result
 }
 
+
+/// 7Z 압축 단계 매핑. lzma-rust2의 preset 5 이상(Normal 모드,
+/// nice_len 32+)은 순수 Rust 구현에서 큰 파일에 비정상적으로
+/// 느리다(2026-12-20 실측: text10 preset6 단일 46초 vs preset3
+/// 2초대). 그래서 보통은 Fast 모드 상한인 preset 3, 최대는
+/// preset 6에 nice_len 16으로 제한한다. 큰 항목은 LZMA2
+/// 멀티스레드(청크=사전 크기)로 나눠 압축한다.
+fn sevenz_lzma2_options(
+    level: i32,
+    entry_size: u64,
+) -> sevenz_rust2::encoder_options::Lzma2Options {
+    // 작은 항목은 최대 단계(Normal 모드)의 항목별 비용이
+    // 압축률 이득보다 커서 보통 단계로 제한한다.
+    let level = if entry_size < 256 << 10 { level.min(1) } else { level };
+    let (preset, preset_dict, nice_len): (u32, u32, u32) = match level {
+        0 => (1, 1 << 20, 0),
+        2 => (6, 8 << 20, 16),
+        _ => (3, 4 << 20, 0),
+    };
+    // 작은 항목마다 큰 사전을 잡지 않는다(작은 파일 다수에서
+    // 항목별 인코더 초기화가 지배적이다).
+    let dict = preset_dict.min(
+        (entry_size.max(1).next_power_of_two().min(preset_dict as u64) as u32).max(16 << 10),
+    );
+    let threads = if entry_size >= 8 << 20 {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8) as u32
+    } else {
+        1
+    };
+    let mut options = if threads > 1 {
+        sevenz_rust2::encoder_options::Lzma2Options::from_level_mt(
+            preset,
+            threads,
+            dict as u64,
+        )
+    } else {
+        sevenz_rust2::encoder_options::Lzma2Options::from_level(preset)
+    };
+    options.set_dictionary_size(dict);
+    if nice_len > 0 {
+        options.set_nice_len(nice_len);
+    }
+    options
+}
+
+/// 압축이 안 되는 데이터(난수·이미 압축된 파일)는 LZMA가
+/// 64KiB 청크마다 압축을 시도한 뒤에야 저장으로 되돌려
+/// 비정상적으로 느리다(random50 빠름 120초 초과 실측).
+/// 시작·중간·끝 표본의 바이트 엔트로피가 모두 높으면
+/// COPY(무압축 저장)로 바로 넣는다.
+fn looks_incompressible(path: &Path, size: u64) -> bool {
+    const SAMPLE: u64 = 64 << 10;
+    if size < 1 << 20 {
+        return false;
+    }
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut buf = vec![0u8; SAMPLE as usize];
+    for offset in [0, size / 2, size - SAMPLE] {
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return false;
+        }
+        let mut read = 0usize;
+        while read < buf.len() {
+            match file.read(&mut buf[read..]) {
+                Ok(0) => break,
+                Ok(n) => read += n,
+                Err(_) => return false,
+            }
+        }
+        if read == 0 {
+            return false;
+        }
+        let mut counts = [0u32; 256];
+        for &b in &buf[..read] {
+            counts[b as usize] += 1;
+        }
+        let n = read as f64;
+        let entropy: f64 = counts
+            .iter()
+            .filter(|&&c| c > 0)
+            .map(|&c| {
+                let p = c as f64 / n;
+                -p * p.log2()
+            })
+            .sum();
+        if entropy <= 7.85 {
+            return false;
+        }
+    }
+    true
+}
+
+/// 항목 하나의 7Z 인코더 체인. 압축 불가 데이터는 COPY,
+/// 그 외에는 단계별 LZMA2. 비밀번호가 있으면 AES를 뒤에 붙인다.
+pub(crate) fn sevenz_methods(
+    level: i32,
+    input: &ArchiveInput,
+    password: Option<&str>,
+) -> Vec<sevenz_rust2::EncoderConfiguration> {
+    let entry_size = std::fs::metadata(&input.source)
+        .map(|m| m.len())
+        .unwrap_or(0);
+    #[cfg_attr(not(feature = "sevenz-aes"), allow(unused_mut))]
+    let mut methods: Vec<sevenz_rust2::EncoderConfiguration> =
+        if looks_incompressible(&input.source, entry_size) {
+            vec![sevenz_rust2::EncoderConfiguration::new(
+                sevenz_rust2::EncoderMethod::COPY,
+            )]
+        } else {
+            vec![sevenz_lzma2_options(level, entry_size).into()]
+        };
+    #[cfg(feature = "sevenz-aes")]
+    if let Some(pw) = password {
+        methods.push(
+            sevenz_rust2::encoder_options::AesEncoderOptions::new(
+                sevenz_rust2::Password::new(pw),
+            )
+            .into(),
+        );
+    }
+    #[cfg(not(feature = "sevenz-aes"))]
+    let _ = password;
+    methods
+}
+
 fn create_archive_inner(
     inputs: &[ArchiveInput],
     output: &Path,
@@ -1854,33 +2034,16 @@ fn create_archive_inner(
             writer.finish().map_err(|e| Error::Zip(e.to_string()))?;
         }
         CreateFormat::SevenZ => {
-            let preset = match level {
-                0 => 1,
-                2 => 9,
-                _ => 6,
-            };
             // Claim the unique temp name first so a planted symlink
             // cannot redirect the truncating create below.
             drop(create_new_file(output)?);
             let mut writer = sevenz_rust2::ArchiveWriter::create(output)
                 .map_err(|e| Error::SevenZ(e.to_string()))?;
             writer.set_encrypt_header(false);
-            #[cfg_attr(not(feature = "sevenz-aes"), allow(unused_mut))]
-            let mut methods: Vec<sevenz_rust2::EncoderConfiguration> =
-                vec![sevenz_rust2::encoder_options::Lzma2Options::from_level(preset).into()];
-            #[cfg(feature = "sevenz-aes")]
-            if let Some(pw) = password {
-                methods.push(
-                    sevenz_rust2::encoder_options::AesEncoderOptions::new(
-                        sevenz_rust2::Password::new(pw),
-                    )
-                    .into(),
-                );
-            }
-            #[cfg(not(feature = "sevenz-aes"))]
-            let _ = password;
-            writer.set_content_methods(methods);
             for input in inputs {
+                // 항목마다 인코더를 고른다(압축 불가 데이터 COPY,
+                // 큰 항목 멀티스레드 등 sevenz_methods 참조).
+                writer.set_content_methods(sevenz_methods(level, input, password));
                 prog.current_file = input.name.clone();
                 if !progress(&prog) {
                     drop(writer);
@@ -1889,7 +2052,8 @@ fn create_archive_inner(
                 }
                 let entry =
                     sevenz_rust2::ArchiveEntry::from_path(&input.source, input.name.clone());
-                let src = File::open(&input.source)?;
+                // sevenz-rust2 writer는 4KiB씩 읽으므로 큰 버퍼로 감싼다.
+                let src = BufReader::with_capacity(256 << 10, File::open(&input.source)?);
                 writer
                     .push_archive_entry(entry, Some(src))
                     .map_err(|e| Error::SevenZ(e.to_string()))?;
@@ -1935,9 +2099,7 @@ fn verify_password_inner(path: &Path, password: &str) -> Result<bool> {
     if listing.total_size > lim.max_total_bytes
         || listing.entries.iter().any(|e| e.size > lim.max_entry_bytes)
     {
-        return Err(Error::Bomb(
-            "declared size exceeds limit".into(),
-        ));
+        return Err(Error::Bomb("declared size exceeds limit".into()));
     }
     match listing.format {
         Format::Alz | Format::Egg => {
@@ -1955,16 +2117,9 @@ fn verify_password_inner(path: &Path, password: &str) -> Result<bool> {
             let file = File::open(path)?;
             let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Zip(e.to_string()))?;
             for i in 0..zip.len() {
-                let mut entry = match zip.by_index_decrypt(i, password.as_bytes()) {
-                    Ok(e) => e,
-                    Err(e) => {
-                        let msg = e.to_string();
-                        if msg.to_lowercase().contains("password") {
-                            return Err(Error::WrongPassword);
-                        }
-                        return Err(Error::Zip(msg));
-                    }
-                };
+                let mut entry = zip
+                    .by_index_decrypt(i, password.as_bytes())
+                    .map_err(zip_err)?;
                 if entry.encrypted() {
                     let mut buf = [0u8; 1];
                     return match entry.read(&mut buf) {
@@ -1976,11 +2131,9 @@ fn verify_password_inner(path: &Path, password: &str) -> Result<bool> {
             Ok(true)
         }
         Format::SevenZ => {
-            let mut reader = sevenz_rust2::ArchiveReader::open(
-                path,
-                sevenz_rust2::Password::new(password),
-            )
-            .map_err(|e| Error::SevenZ(e.to_string()))?;
+            let mut reader =
+                sevenz_rust2::ArchiveReader::open(path, sevenz_rust2::Password::new(password))
+                    .map_err(|e| Error::SevenZ(e.to_string()))?;
             // 7Z AES에는 인증 태그가 없어 첫 바이트만으로는 틀린
             // 비밀번호를 알 수 없다. 첫 항목을 끝까지 읽어 항목
             // CRC32와 대조해야 맞는 비밀번호로 본다.

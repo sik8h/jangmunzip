@@ -32,3 +32,11 @@ debug = 0
 [patch.crates-io]
 i-slint-backend-winit = { path = "vendor/i-slint-backend-winit" }
 i-slint-renderer-software = { path = "vendor/i-slint-renderer-software" }
+
+# LZMA 인코더만 opt-level 3: opt-level z에서는 7Z 압축이
+# 수 배 느려진다(2026-12-20 실측 preset1 text10 3.8초→1.5초).
+[profile.release.package.lzma-rust2]
+opt-level = 3
+
+[profile.release.package.sevenz-rust2]
+opt-level = 3

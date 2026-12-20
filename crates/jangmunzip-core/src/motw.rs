@@ -27,20 +27,122 @@ use std::path::Path;
 /// that Explorer would not warn about anyway. Office documents are
 /// included because Protected View keys off the same stream.
 const EXECUTABLE_EXTENSIONS: &[&str] = &[
-    "exe", "dll", "bat", "cmd", "ps1", "psm1", "psd1", "js", "jse", "vbs", "vbe", "wsf", "wsh",
-    "msi", "msp", "scr", "com", "jar", "lnk", "hta", "cpl", "reg", "doc", "docm", "xls", "xlsm",
-    "ppt", "pptm", "dotm", "xltm", "potm",
+    "exe",
+    "dll",
+    "bat",
+    "cmd",
+    "ps1",
+    "ps2",
+    "psm1",
+    "psd1",
+    "psc1",
+    "psc2",
+    "js",
+    "jse",
+    "vbs",
+    "vbe",
+    "wsf",
+    "wsh",
+    "msi",
+    "msp",
+    "scr",
+    "com",
+    "jar",
+    "lnk",
+    "hta",
+    "cpl",
+    "reg",
+    "doc",
+    "docm",
+    "xls",
+    "xlsm",
+    "ppt",
+    "pptm",
+    "dotm",
+    "xltm",
+    "potm",
+    // Macro-capable Office formats beyond the common four
+    // (review 2026-12-20 evening L1).
+    "xlsb",
+    "xlam",
+    "ppsm",
+    "ppam",
+    "sldm",
+    "vsdm",
+    "vstm",
+    "ade",
+    "adp",
+    "accde",
+    "accdr",
     // Installers / packages / mountable images (mounting an unstamped
     // ISO drops the stamp for everything inside it).
-    "msix", "msixbundle", "appx", "appxbundle", "iso", "img", "vhd", "vhdx", "cab", "vsix",
-    "application", "xbap", "xaml", "gadget", "jnlp", "crx",
+    "msix",
+    "msixbundle",
+    "appx",
+    "appxbundle",
+    "iso",
+    "img",
+    "vhd",
+    "vhdx",
+    "cab",
+    "vsix",
+    "application",
+    "xbap",
+    "xaml",
+    "gadget",
+    "jnlp",
+    "crx",
     // Other Windows active-content / shell-executed types.
-    "scf", "url", "chm", "hlp", "inf", "ins", "isp", "msc", "pif", "mht", "mhtml", "library-ms",
-    "settingcontent-ms", "search-ms", "diagcab", "iqy", "slk", "xll", "addin", "mde", "nsh",
-    "shb", "sfx", "theme", "vb", "vxd", "wsc", "xnk", "py", "pyw", "rb", "pl",
+    "scf",
+    "sct",
+    "shs",
+    "appref-ms",
+    "diagpack",
+    "diagcfg",
+    "url",
+    "chm",
+    "hlp",
+    "inf",
+    "ins",
+    "isp",
+    "msc",
+    "pif",
+    "mht",
+    "mhtml",
+    "library-ms",
+    "settingcontent-ms",
+    "search-ms",
+    "diagcab",
+    "iqy",
+    "slk",
+    "xll",
+    "addin",
+    "mde",
+    "nsh",
+    "shb",
+    "sfx",
+    "theme",
+    "vb",
+    "vxd",
+    "wsc",
+    "xnk",
+    "py",
+    "pyw",
+    "rb",
+    "pl",
     // Nested archives: stamp them so the chain survives the next
     // extraction instead of laundering the origin away.
-    "zip", "7z", "rar", "egg", "alz", "tar", "gz", "bz2", "xz", "zst", "tgz",
+    "zip",
+    "7z",
+    "rar",
+    "egg",
+    "alz",
+    "tar",
+    "gz",
+    "bz2",
+    "xz",
+    "zst",
+    "tgz",
 ];
 
 /// True if `path` names a file type that should inherit the archive's
@@ -50,7 +152,16 @@ pub fn is_executable_path(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
-    let name = name.trim_end_matches(['.', ' ']);
+    // Trailing dots/spaces Windows strips, plus unicode-space,
+    // blank-filler, and invisible padding, must not hide the
+    // extension from the stamp check.
+    let name = name.trim_end_matches(|c: char| {
+        c == '.'
+            || c.is_whitespace()
+            || matches!(c, '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}'
+                | '\u{FE00}'..='\u{FE0F}' | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
+                | '\u{FFFC}' | '\u{200B}'..='\u{200F}' | '\u{FEFF}')
+    });
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
     };
@@ -99,7 +210,9 @@ pub fn parse_zone_id(stream: &[u8]) -> Option<u32> {
 }
 
 /// Stream body we write. Constructed from the parsed zone id only —
-/// never a copy of the source stream.
+/// never a copy of the source stream. Only the Windows writer (and
+/// tests) use it, so gate it to avoid dead code elsewhere.
+#[cfg(any(windows, test))]
 fn zone_stream_body(zone_id: u32) -> String {
     format!("[ZoneTransfer]\r\nZoneId={zone_id}\r\n")
 }
@@ -197,9 +310,21 @@ mod tests {
     #[test]
     fn executable_extensions() {
         for name in [
-            "setup.exe", "SETUP.EXE", "run.bat", "a.ps1", "x.msi", "y.lnk", "z.jar",
-            "macro.docm", "trailing.exe.", "trailing.exe ", "disk.iso", "nested.zip",
-            "setup.msix", "link.url", "inner.egg",
+            "setup.exe",
+            "SETUP.EXE",
+            "run.bat",
+            "a.ps1",
+            "x.msi",
+            "y.lnk",
+            "z.jar",
+            "macro.docm",
+            "trailing.exe.",
+            "trailing.exe ",
+            "disk.iso",
+            "nested.zip",
+            "setup.msix",
+            "link.url",
+            "inner.egg",
         ] {
             assert!(is_executable_path(Path::new(name)), "{name}");
         }

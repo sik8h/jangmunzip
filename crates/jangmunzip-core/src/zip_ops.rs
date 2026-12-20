@@ -10,9 +10,8 @@ use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 use crate::filename::recover_filename;
 use crate::{
-    cleanup_created, create_new_file, enclosed_path, ensure_dest_dir, ensure_parent_dirs,
-    formats, publish_no_overwrite, unique_temp_sibling, validate_output_name, ArchiveInput,
-    Error, Result,
+    cleanup_created, create_new_file, enclosed_path, ensure_dest_dir, ensure_parent_dirs, formats,
+    publish_no_overwrite, unique_temp_sibling, validate_output_name, ArchiveInput, Error, Result,
 };
 use std::collections::HashSet;
 
@@ -153,8 +152,7 @@ pub fn extract_zip(archive: &Path, dest: &Path) -> Result<Vec<PathBuf>> {
                 return Err(Error::Bomb("written size exceeds limit".into()));
             }
             if let Some(comp) = packed {
-                if written_total > 1024 * 1024
-                    && written_total > comp.saturating_mul(lim.max_ratio)
+                if written_total > 1024 * 1024 && written_total > comp.saturating_mul(lim.max_ratio)
                 {
                     return Err(Error::Bomb("ratio exceeds limit".into()));
                 }

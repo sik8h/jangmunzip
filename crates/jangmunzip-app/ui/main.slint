@@ -27,8 +27,8 @@ export global Theme {
     out property <color> border-soft: dark ? #2c2f36 : #eceae3;
     out property <color> text: dark ? #e5e7eb : #1f2937;
     out property <color> text-strong: dark ? #f3f4f6 : #111827;
-    out property <color> muted: dark ? #9aa0aa : #6b7280;
-    out property <color> faint: dark ? #8b9099 : #9ca3af;
+    out property <color> muted: dark ? #9aa0aa : #565e6c;
+    out property <color> faint: dark ? #8b9099 : #646b78;
     out property <color> sel-bg: dark ? #3a2724 : #fdf3f1;
     out property <color> badge-bg: dark ? #3a2724 : #fdf0ee;
     out property <color> badge-border: dark ? #5a3833 : #f3d2cc;
@@ -45,6 +45,7 @@ component SealLogo inherits Rectangle {
     border-radius: size * 0.23;
     background: #b3382c;
     Text {
+        accessible-role: none;
         text: "장";
         color: white;
         font-size: size * 0.58;
@@ -59,7 +60,19 @@ component Btn inherits Rectangle {
     in property <string> label;
     in property <int> kind: 0;
     in property <bool> enabled: true;
+    // 다이얼로그가 열릴 때 기본 버튼으로 자동 포커스
+    in property <bool> autofocus: false;
+    // 비어 있으면 label을 그대로 낭독한다
+    in property <string> accessible-name: "";
     callback clicked();
+    Timer {
+        interval: 60ms;
+        running: root.autofocus;
+        triggered => {
+            focus-scope.focus();
+            self.running = false;
+        }
+    }
     height: 34px;
     border-radius: 8px;
     border-width: kind == 2 ? 0px : 1px;
@@ -85,17 +98,42 @@ component Btn inherits Rectangle {
     touch := TouchArea {
         enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            focus-scope.focus();
+            root.clicked();
+        }
+    }
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: button;
+        accessible-label: root.accessible-name != "" ? root.accessible-name : root.label;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if focus-scope.has-focus: Rectangle {
+        border-radius: 8px;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }
 
 component SegItem inherits Rectangle {
     in property <string> label;
     in property <bool> on: false;
+    in property <bool> enabled: true;
     callback clicked();
     height: 28px;
     border-radius: 6px;
     background: on ? Theme.seg-on : transparent;
+    opacity: enabled ? 1.0 : 0.45;
     HorizontalLayout {
         padding-left: 13px;
         padding-right: 13px;
@@ -109,8 +147,33 @@ component SegItem inherits Rectangle {
         }
     }
     TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.clicked(); }
+        clicked => {
+            seg-focus.focus();
+            root.clicked();
+        }
+    }
+    seg-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: radio-button;
+        accessible-label: root.label;
+        accessible-checked: root.on;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.clicked(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if seg-focus.has-focus: Rectangle {
+        border-radius: 6px;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }
 
@@ -127,7 +190,7 @@ component Badge inherits Rectangle {
         Text {
             text: root.label;
             color: Theme.badge-text;
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 700;
             horizontal-alignment: center;
             vertical-alignment: center;
@@ -136,7 +199,9 @@ component Badge inherits Rectangle {
 }
 
 component CheckBox inherits Rectangle {
+    in property <string> label: "";
     in property <bool> checked: false;
+    in property <bool> enabled: true;
     callback toggled();
     width: 18px;
     height: 18px;
@@ -144,7 +209,9 @@ component CheckBox inherits Rectangle {
     border-width: 1px;
     border-color: checked ? Theme.accent : Theme.drop-border;
     background: checked ? Theme.accent : Theme.card;
+    opacity: enabled ? 1.0 : 0.45;
     Text {
+        accessible-role: none;
         text: checked ? "✓" : "";
         color: white;
         font-size: 12px;
@@ -153,18 +220,55 @@ component CheckBox inherits Rectangle {
         vertical-alignment: center;
     }
     TouchArea {
+        enabled: root.enabled;
         mouse-cursor: pointer;
-        clicked => { root.toggled(); }
+        clicked => {
+            check-focus.focus();
+            root.toggled();
+        }
+    }
+    check-focus := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        accessible-role: checkbox;
+        accessible-label: root.label;
+        accessible-checked: root.checked;
+        accessible-enabled: root.enabled;
+        accessible-action-default => { root.toggled(); }
+        key-pressed(event) => {
+            if (event.text == Key.Return || event.text == " ") {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    if check-focus.has-focus: Rectangle {
+        border-radius: 5px;
+        border-width: 2px;
+        border-color: Theme.accent;
     }
 }
 
 component EntryRow inherits Rectangle {
     in property <Entry> entry;
     in property <int> index;
+    in property <int> count: 0;
+    // 키보드 커서 행 (선택 체크와 별개)
+    in property <bool> focused: false;
     callback toggled(int);
     callback activated(int);
+    callback cursor-moved(int);
     height: 42px;
-    background: entry.selected ? Theme.sel-bg : transparent;
+    accessible-role: list-item;
+    accessible-label: entry.name + ", 크기 " + entry.size + ", 압축 후 " + entry.packed
+        + ", 수정 날짜 " + entry.modified;
+    accessible-item-selectable: true;
+    accessible-item-selected: entry.selected;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => { root.toggled(root.index); }
+    background: entry.selected ? Theme.sel-bg : (focused ? Theme.panel : transparent);
     HorizontalLayout {
         padding-left: 14px;
         padding-right: 14px;
@@ -172,6 +276,7 @@ component EntryRow inherits Rectangle {
         VerticalLayout {
             alignment: center;
             CheckBox {
+                label: entry.name + " 선택";
                 checked: entry.selected;
                 toggled => { root.toggled(root.index); }
             }
@@ -184,6 +289,7 @@ component EntryRow inherits Rectangle {
                 border-radius: 5px;
                 background: entry.kind-color;
                 Text {
+                    accessible-role: none;
                     text: entry.kind;
                     color: white;
                     font-size: 10px;
@@ -230,7 +336,18 @@ component EntryRow inherits Rectangle {
         height: 1px;
         background: Theme.border-soft;
     }
+    if focused: Rectangle {
+        x: 0;
+        width: 3px;
+        height: parent.height;
+        background: Theme.accent;
+    }
+    if focused: Rectangle {
+        border-width: 1px;
+        border-color: Theme.accent;
+    }
     TouchArea {
+        clicked => { root.cursor-moved(root.index); }
         double-clicked => { root.activated(root.index); }
     }
 }
@@ -268,6 +385,8 @@ export component MainWindow inherits Window {
     in-out property <string> status-left: "";
     in-out property <string> status-right: "";
     in-out property <string> search-text: "";
+    // 목록 키보드 커서 (-1 = 없음)
+    in-out property <int> cursor-index: -1;
     // 압축 설정: format 0=ZIP 1=7Z, level 0=빠름 1=보통 2=최대, split 0=안 함
     in-out property <int> opt-format: 0;
     in-out property <int> opt-level: 1;
@@ -284,6 +403,10 @@ export component MainWindow inherits Window {
     in-out property <string> progress-meta-left: "";
     in-out property <string> progress-meta-right: "";
     in-out property <string> version: "0.1.0";
+    // 우클릭 메뉴 등록 상태 (정보 화면)
+    in-out property <string> shell-status: "";
+    in-out property <bool> shell-registered: false;
+    in-out property <bool> shell-supported: true;
     // 비밀번호 입력 (화면 5)
     in-out property <string> password-text: "";
     in-out property <string> password-error: "";
@@ -305,6 +428,8 @@ export component MainWindow inherits Window {
     callback cancel-clicked();
     callback background-clicked();
     callback about-clicked();
+    callback shell-register-clicked();
+    callback shell-unregister-clicked();
     callback close-dialog-clicked();
     pure callback can-drop-files(data-transfer) -> bool;
     callback dropped-files-data(data-transfer);
@@ -313,10 +438,52 @@ export component MainWindow inherits Window {
     // choice: 0=취소(기본값) 1=덮어쓰기 2=건너뛰기
     callback conflict-choice(int);
 
+    // Esc: 다이얼로그 닫기 (포커스된 요소가 거부하면 여기로 올라온다)
+    forward-focus: key-handler;
+    key-handler := FocusScope {
+        width: 100%;
+        height: 100%;
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.screen == 2) {
+                    root.cancel-clicked();
+                    return accept;
+                }
+                if (root.screen == 3) {
+                    // 진행 중 작업은 취소하지 않고 화면만 닫는다
+                    root.background-clicked();
+                    return accept;
+                }
+                if (root.screen == 4) {
+                    root.close-dialog-clicked();
+                    return accept;
+                }
+                if (root.screen == 5) {
+                    root.password-cancel();
+                    return accept;
+                }
+                if (root.screen == 6) {
+                    // 덮어쓰기 기본값은 취소
+                    root.conflict-choice(0);
+                    return accept;
+                }
+                if (root.screen == 1 && root.search-text != "") {
+                    root.search-text = "";
+                    root.search-changed("");
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
     VerticalLayout {
+        width: 100%;
+        height: 100%;
         // 타이틀바 영역 (네이티브 타이틀바 아래 브랜드 줄)
         Rectangle {
             height: 48px;
+            accessible-role: banner;
+            accessible-label: "장문집";
             background: Theme.panel;
             HorizontalLayout {
                 padding-left: 14px;
@@ -344,6 +511,7 @@ export component MainWindow inherits Window {
                     alignment: center;
                     Btn {
                         label: Theme.dark ? "라이트" : "다크";
+                        accessible-name: Theme.dark ? "라이트 모드로 전환" : "다크 모드로 전환";
                         kind: 2;
                         clicked => { Theme.dark = !Theme.dark; }
                     }
@@ -352,6 +520,7 @@ export component MainWindow inherits Window {
                     alignment: center;
                     Btn {
                         label: "정보";
+                        accessible-name: "장문집 정보 열기";
                         kind: 2;
                         clicked => { root.about-clicked(); }
                     }
@@ -372,6 +541,8 @@ export component MainWindow inherits Window {
             if root.screen == 0: VerticalLayout {
                 padding: 28px;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: "파일 끌어다 놓기 영역";
                     border-radius: 14px;
                     border-width: 2px;
                     border-color: Theme.drop-border;
@@ -410,7 +581,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         Text {
-                            text: "ZIP · 7Z · RAR · TAR · ALZ · EGG 해제  /  광고 없음 · 계정 없음";
+                            text: "ZIP · 7Z · RAR · TAR · ALZ · EGG 풀기  /  광고 없음 · 계정 없음";
                             color: Theme.faint;
                             font-size: 12px;
                             horizontal-alignment: center;
@@ -459,12 +630,14 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 border-radius: 8px;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: input-1.has-focus ? Theme.accent : Theme.border;
                                 background: Theme.card;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
-                                    TextInput {
+                                    input-1 := TextInput {
+                                        accessible-label: "파일 검색";
+                                        accessible-placeholder-text: "파일 검색";
                                         text <=> root.search-text;
                                         color: Theme.text;
                                         font-size: 13px;
@@ -473,6 +646,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
                                 if root.search-text == "": Text {
+                                    accessible-role: none;
                                     x: 12px;
                                     text: "파일 검색";
                                     color: Theme.faint;
@@ -524,7 +698,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: "이름";
                             color: Theme.faint;
-                            font-size: 11px;
+                            font-size: 12px;
                             font-weight: 600;
                             vertical-alignment: center;
                             horizontal-stretch: 1;
@@ -532,7 +706,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: "크기";
                             color: Theme.faint;
-                            font-size: 11px;
+                            font-size: 12px;
                             font-weight: 600;
                             width: 90px;
                             horizontal-alignment: right;
@@ -541,7 +715,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: "압축 후";
                             color: Theme.faint;
-                            font-size: 11px;
+                            font-size: 12px;
                             font-weight: 600;
                             width: 90px;
                             horizontal-alignment: right;
@@ -550,7 +724,7 @@ export component MainWindow inherits Window {
                         Text {
                             text: "수정 날짜";
                             color: Theme.faint;
-                            font-size: 11px;
+                            font-size: 12px;
                             font-weight: 600;
                             width: 110px;
                             vertical-alignment: center;
@@ -562,17 +736,96 @@ export component MainWindow inherits Window {
                         background: Theme.border-soft;
                     }
                 }
-                Flickable {
+                list-focus := FocusScope {
                     vertical-stretch: 1;
-                    content-height: root.entries.length * 42px;
-                    VerticalLayout {
-                        alignment: start;
-                        for entry[index] in root.entries: EntryRow {
-                            entry: entry;
-                            index: index;
-                            toggled(i) => { root.entry-toggled(i); }
-                            activated(i) => { root.entry-activated(i); }
+                    accessible-role: list;
+                    accessible-label: "파일 목록";
+                    accessible-description: "위아래 화살표로 이동, 스페이스로 선택, 엔터로 열기";
+                    accessible-item-count: root.entries.length;
+                    // 목록 화면이 열리면 화살표 키를 바로 쓸 수 있게 포커스
+                    Timer {
+                        interval: 60ms;
+                        running: true;
+                        triggered => {
+                            list-focus.focus();
+                            self.running = false;
                         }
+                    }
+                    capture-key-pressed(event) => {
+                        if (event.text == " " || event.text == Key.Return) {
+                            return reject;
+                        }
+                        if (root.entries.length == 0) {
+                            return reject;
+                        }
+                        if (event.text == Key.DownArrow) {
+                            root.cursor-index = Math.min(root.cursor-index + 1, root.entries.length - 1);
+                        } else if (event.text == Key.UpArrow) {
+                            root.cursor-index = Math.max(root.cursor-index - 1, 0);
+                        } else if (event.text == Key.Home) {
+                            root.cursor-index = 0;
+                        } else if (event.text == Key.End) {
+                            root.cursor-index = root.entries.length - 1;
+                        } else if (event.text == Key.PageDown) {
+                            root.cursor-index = Math.min(root.cursor-index + 10, root.entries.length - 1);
+                        } else if (event.text == Key.PageUp) {
+                            root.cursor-index = Math.max(root.cursor-index - 10, 0);
+                        } else if (event.text == " " && root.cursor-index >= 0) {
+                            root.entry-toggled(root.cursor-index);
+                            return accept;
+                        } else if (event.text == Key.Return && root.cursor-index >= 0) {
+                            root.entry-activated(root.cursor-index);
+                            return accept;
+                        } else {
+                            return reject;
+                        }
+                        // 커서 행이 보이도록 스크롤
+                        if (root.cursor-index * 42px < -list-flick.content-y) {
+                            list-flick.content-y = -root.cursor-index * 42px;
+                        } else if ((root.cursor-index + 1) * 42px > -list-flick.content-y + list-flick.height) {
+                            list-flick.content-y = list-flick.height - (root.cursor-index + 1) * 42px;
+                        }
+                        return accept;
+                    }
+                    key-pressed(event) => {
+                        if (root.cursor-index < 0) {
+                            return reject;
+                        }
+                        if (event.text == " ") {
+                            root.entry-toggled(root.cursor-index);
+                            return accept;
+                        }
+                        if (event.text == Key.Return) {
+                            root.entry-activated(root.cursor-index);
+                            return accept;
+                        }
+                        return reject;
+                    }
+                    list-flick := Flickable {
+                        width: 100%;
+                        height: 100%;
+                        content-height: root.entries.length * 42px;
+                        VerticalLayout {
+                            alignment: start;
+                            for entry[index] in root.entries: EntryRow {
+                                entry: entry;
+                                index: index;
+                                count: root.entries.length;
+                                focused: index == root.cursor-index;
+                                toggled(i) => { root.entry-toggled(i); }
+                                activated(i) => { root.entry-activated(i); }
+                                cursor-moved(i) => {
+                                    root.cursor-index = i;
+                                    list-focus.focus();
+                                }
+                            }
+                        }
+                    }
+                    if list-focus.has-focus && root.cursor-index >= 0: Rectangle {
+                        y: root.cursor-index * 42px + list-flick.content-y;
+                        height: 42px;
+                        border-width: 2px;
+                        border-color: Theme.accent;
                     }
                 }
             }
@@ -581,6 +834,8 @@ export component MainWindow inherits Window {
             if root.screen == 2: Rectangle {
                 background: Theme.dark ? #00000088 : #1f293766;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: "압축하기 설정";
                     width: 460px;
                     height: 430px;
                     x: (parent.width - self.width) / 2;
@@ -607,6 +862,8 @@ export component MainWindow inherits Window {
                         SettingRow {
                             label: "형식";
                             Rectangle {
+                                accessible-role: radio-group;
+                                accessible-label: "형식";
                                 border-radius: 8px;
                                 background: Theme.seg-bg;
                                 HorizontalLayout {
@@ -615,7 +872,10 @@ export component MainWindow inherits Window {
                                     SegItem {
                                         label: "ZIP";
                                         on: root.opt-format == 0;
-                                        clicked => { root.opt-format = 0; }
+                                        clicked => {
+                                            root.opt-format = 0;
+                                            root.opt-password = false;
+                                        }
                                     }
                                     SegItem {
                                         label: "7Z";
@@ -633,8 +893,10 @@ export component MainWindow inherits Window {
                             Rectangle { horizontal-stretch: 1; }
                         }
                         SettingRow {
-                            label: "압축률";
+                            label: "압축 수준";
                             Rectangle {
+                                accessible-role: radio-group;
+                                accessible-label: "압축 수준";
                                 border-radius: 8px;
                                 background: Theme.seg-bg;
                                 HorizontalLayout {
@@ -666,12 +928,21 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 border-radius: 8px;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: input-2.has-focus ? Theme.accent : Theme.border;
                                 background: Theme.card;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
-                                    TextInput {
+                                    Timer {
+                                        interval: 60ms;
+                                        running: true;
+                                        triggered => {
+                                            input-2.focus();
+                                            self.running = false;
+                                        }
+                                    }
+                                    input-2 := TextInput {
+                                        accessible-label: "압축 파일 이름";
                                         text <=> root.opt-name;
                                         color: Theme.text;
                                         font-size: 13px;
@@ -683,6 +954,8 @@ export component MainWindow inherits Window {
                         SettingRow {
                             label: "분할 압축";
                             Rectangle {
+                                accessible-role: radio-group;
+                                accessible-label: "분할 압축";
                                 border-radius: 8px;
                                 background: Theme.seg-bg;
                                 HorizontalLayout {
@@ -712,7 +985,10 @@ export component MainWindow inherits Window {
                             VerticalLayout {
                                 alignment: center;
                                 CheckBox {
+                                    label: "7Z AES-256 비밀번호 설정";
                                     checked: root.opt-password;
+                                    // 암호 압축은 7Z만 지원하므로 ZIP에서는 비활성
+                                    enabled: root.opt-format == 1;
                                     toggled => { root.opt-password = !root.opt-password; }
                                 }
                             }
@@ -731,12 +1007,13 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 border-radius: 8px;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: input-3.has-focus ? Theme.accent : Theme.border;
                                 background: Theme.card;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
-                                    TextInput {
+                                    input-3 := TextInput {
+                                        accessible-label: "비밀번호";
                                         text <=> root.opt-password-text;
                                         input-type: password;
                                         color: Theme.text;
@@ -754,12 +1031,13 @@ export component MainWindow inherits Window {
                                 height: 34px;
                                 border-radius: 8px;
                                 border-width: 1px;
-                                border-color: Theme.border;
+                                border-color: input-4.has-focus ? Theme.accent : Theme.border;
                                 background: Theme.card;
                                 HorizontalLayout {
                                     padding-left: 12px;
                                     padding-right: 12px;
-                                    TextInput {
+                                    input-4 := TextInput {
+                                        accessible-label: "비밀번호 확인";
                                         text <=> root.opt-password-confirm;
                                         input-type: password;
                                         color: Theme.text;
@@ -810,6 +1088,8 @@ export component MainWindow inherits Window {
             if root.screen == 3: Rectangle {
                 background: Theme.dark ? #00000088 : #1f293766;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: root.progress-title;
                     width: 460px;
                     height: 240px;
                     x: (parent.width - self.width) / 2;
@@ -838,6 +1118,7 @@ export component MainWindow inherits Window {
                             }
                         }
                         Text {
+                            accessible-live-region: polite;
                             text: root.progress-file;
                             color: Theme.text;
                             font-size: 13px;
@@ -845,6 +1126,11 @@ export component MainWindow inherits Window {
                             overflow: elide;
                         }
                         Rectangle {
+                            accessible-role: progress-indicator;
+                            accessible-label: root.progress-title;
+                            accessible-value: Math.round(root.progress-fraction * 100) + "%";
+                            accessible-value-minimum: 0;
+                            accessible-value-maximum: 100;
                             height: 8px;
                             border-radius: 4px;
                             background: Theme.seg-bg;
@@ -891,8 +1177,10 @@ export component MainWindow inherits Window {
             if root.screen == 4: Rectangle {
                 background: Theme.dark ? #00000088 : #1f293766;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: "장문집 정보";
                     width: 420px;
-                    height: 380px;
+                    height: 470px;
                     x: (parent.width - self.width) / 2;
                     y: (parent.height - self.height) / 2;
                     border-radius: 14px;
@@ -920,7 +1208,7 @@ export component MainWindow inherits Window {
                             horizontal-alignment: center;
                         }
                         Text {
-                            text: "ZIP · 7Z 압축, ZIP · 7Z · RAR · TAR · ALZ · EGG 해제.\n회사·공공기관에서도 무료로 쓸 수 있습니다.";
+                            text: "ZIP · 7Z 압축, ZIP · 7Z · RAR · TAR · ALZ · EGG 풀기.\n회사·공공기관에서도 무료로 쓸 수 있습니다.";
                             color: Theme.muted;
                             font-size: 13px;
                             horizontal-alignment: center;
@@ -952,12 +1240,38 @@ export component MainWindow inherits Window {
                                 }
                             }
                         }
+                        Text {
+                            text: root.shell-status;
+                            color: Theme.muted;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            spacing: 8px;
+                            Btn {
+                                label: "우클릭 메뉴 등록";
+                                kind: 0;
+                                enabled: root.shell-supported && !root.shell-registered;
+                                accessible-name: "탐색기 우클릭 메뉴 등록";
+                                clicked => { root.shell-register-clicked(); }
+                            }
+                            Btn {
+                                label: "등록 해제";
+                                kind: 0;
+                                enabled: root.shell-supported && root.shell-registered;
+                                accessible-name: "탐색기 우클릭 메뉴 등록 해제";
+                                clicked => { root.shell-unregister-clicked(); }
+                            }
+                        }
                         Rectangle { vertical-stretch: 1; }
                         HorizontalLayout {
                             alignment: center;
                             Btn {
                                 label: "닫기";
                                 kind: 1;
+                                autofocus: true;
                                 clicked => { root.close-dialog-clicked(); }
                             }
                         }
@@ -968,6 +1282,8 @@ export component MainWindow inherits Window {
             if root.screen == 6: Rectangle {
                 background: Theme.dark ? #00000088 : #1f293766;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: root.conflict-title;
                     width: 440px;
                     height: 280px;
                     x: (parent.width - self.width) / 2;
@@ -1000,6 +1316,7 @@ export component MainWindow inherits Window {
                             Btn {
                                 label: "취소";
                                 kind: 1;
+                                autofocus: true;
                                 clicked => { root.conflict-choice(0); }
                             }
                             Btn {
@@ -1018,6 +1335,8 @@ export component MainWindow inherits Window {
             if root.screen == 5: Rectangle {
                 background: Theme.dark ? #00000088 : #1f293766;
                 Rectangle {
+                    accessible-role: groupbox;
+                    accessible-label: "비밀번호 입력";
                     width: 420px;
                     height: 260px;
                     x: (parent.width - self.width) / 2;
@@ -1045,12 +1364,22 @@ export component MainWindow inherits Window {
                             height: 38px;
                             border-radius: 8px;
                             border-width: 1px;
-                            border-color: Theme.border;
+                            border-color: input-5.has-focus ? Theme.accent : Theme.border;
                             background: Theme.card;
                             HorizontalLayout {
                                 padding-left: 12px;
                                 padding-right: 12px;
-                                TextInput {
+                                Timer {
+                                    interval: 60ms;
+                                    running: true;
+                                    triggered => {
+                                        input-5.focus();
+                                        self.running = false;
+                                    }
+                                }
+                                input-5 := TextInput {
+                                    accessible-label: "비밀번호";
+                                    accessible-placeholder-text: "비밀번호 입력";
                                     text <=> root.password-text;
                                     input-type: password;
                                     color: Theme.text;
@@ -1060,6 +1389,7 @@ export component MainWindow inherits Window {
                                 }
                             }
                             if root.password-text == "": Text {
+                                accessible-role: none;
                                 x: 12px;
                                 text: "비밀번호 입력";
                                 color: Theme.faint;
@@ -1068,8 +1398,9 @@ export component MainWindow inherits Window {
                             }
                         }
                         if root.password-error != "": Text {
+                            accessible-live-region: assertive;
                             text: root.password-error;
-                            color: Theme.accent;
+                            color: Theme.badge-text;
                             font-size: 12px;
                         }
                         Rectangle { vertical-stretch: 1; }
@@ -1094,12 +1425,15 @@ export component MainWindow inherits Window {
         // 상태바 (목록 화면에서만)
         if root.screen == 1: Rectangle {
             height: 38px;
+            accessible-role: content-info;
+            accessible-label: "상태";
             background: Theme.panel;
             HorizontalLayout {
                 padding-left: 14px;
                 padding-right: 14px;
                 spacing: 16px;
                 Text {
+                    accessible-live-region: polite;
                     text: root.status-left;
                     color: Theme.muted;
                     font-size: 12px;
@@ -1107,6 +1441,7 @@ export component MainWindow inherits Window {
                 }
                 Rectangle { horizontal-stretch: 1; }
                 Text {
+                    accessible-live-region: polite;
                     text: root.status-right;
                     color: Theme.muted;
                     font-size: 12px;
@@ -1148,5 +1483,6 @@ export component MainWindow inherits Window {
             horizontal-alignment: center;
             vertical-alignment: center;
         }
+    }
     }
 }

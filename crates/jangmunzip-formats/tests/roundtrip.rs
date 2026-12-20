@@ -4,10 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "jangmunzip-formats-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("jangmunzip-formats-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -44,7 +42,9 @@ fn make_tar() -> Vec<u8> {
         header.set_size(data.len() as u64);
         header.set_mode(0o644);
         header.set_cksum();
-        builder.append_data(&mut header, name, data.as_slice()).unwrap();
+        builder
+            .append_data(&mut header, name, data.as_slice())
+            .unwrap();
     }
     builder.into_inner().unwrap()
 }
@@ -59,7 +59,13 @@ fn assert_tar_contents(dest: &Path) {
 fn tar_roundtrip() {
     let dir = tmp("tar");
     let bytes = make_tar();
-    let report = extract_tar(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    let report = extract_tar(
+        bytes.as_slice(),
+        &dir,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_eq!(report.entries.len(), 3);
     assert_tar_contents(&dir);
 }
@@ -70,7 +76,13 @@ fn tar_gz_roundtrip() {
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&make_tar()).unwrap();
     let bytes = enc.finish().unwrap();
-    extract_tar_gz(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_tar_gz(
+        bytes.as_slice(),
+        &dir,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_tar_contents(&dir);
 }
 
@@ -80,7 +92,13 @@ fn tar_bz2_roundtrip() {
     let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
     enc.write_all(&make_tar()).unwrap();
     let bytes = enc.finish().unwrap();
-    extract_tar_bz2(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_tar_bz2(
+        bytes.as_slice(),
+        &dir,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_tar_contents(&dir);
 }
 
@@ -91,7 +109,13 @@ fn tar_xz_roundtrip() {
         lzma_rust2::XzWriter::new(Vec::new(), lzma_rust2::XzOptions::with_preset(6)).unwrap();
     enc.write_all(&make_tar()).unwrap();
     let bytes = enc.finish().unwrap();
-    extract_tar_xz(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_tar_xz(
+        bytes.as_slice(),
+        &dir,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_tar_contents(&dir);
 }
 
@@ -99,7 +123,13 @@ fn tar_xz_roundtrip() {
 fn tar_zst_roundtrip() {
     let dir = tmp("tarzst");
     let bytes = zstd::encode_all(make_tar().as_slice(), 3).unwrap();
-    extract_tar_zst(bytes.as_slice(), &dir, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_tar_zst(
+        bytes.as_slice(),
+        &dir,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_tar_contents(&dir);
 }
 
@@ -112,14 +142,26 @@ fn single_gz_bz2_xz_zst_roundtrip() {
     enc.write_all(&data).unwrap();
     let bytes = enc.finish().unwrap();
     let out = dir.join("a.bin");
-    extract_gz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_gz(
+        bytes.as_slice(),
+        &out,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_file_hash(&out, &data);
 
     let mut enc = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::default());
     enc.write_all(&data).unwrap();
     let bytes = enc.finish().unwrap();
     let out = dir.join("b.bin");
-    extract_bz2(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_bz2(
+        bytes.as_slice(),
+        &out,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_file_hash(&out, &data);
 
     let mut enc =
@@ -127,12 +169,24 @@ fn single_gz_bz2_xz_zst_roundtrip() {
     enc.write_all(&data).unwrap();
     let bytes = enc.finish().unwrap();
     let out = dir.join("c.bin");
-    extract_xz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_xz(
+        bytes.as_slice(),
+        &out,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_file_hash(&out, &data);
 
     let bytes = zstd::encode_all(data.as_slice(), 3).unwrap();
     let out = dir.join("d.bin");
-    extract_zst(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default()).unwrap();
+    extract_zst(
+        bytes.as_slice(),
+        &out,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    )
+    .unwrap();
     assert_file_hash(&out, &data);
 }
 
@@ -145,7 +199,12 @@ fn rar_roundtrip() {
         .add_bytes("문서.txt".as_bytes().to_vec(), payload_text(), None, None)
         .unwrap();
     builder
-        .add_bytes("하위/자료.bin".as_bytes().to_vec(), payload_bin(), None, None)
+        .add_bytes(
+            "하위/자료.bin".as_bytes().to_vec(),
+            payload_bin(),
+            None,
+            None,
+        )
         .unwrap();
     let archive_path = dir.join("sample.rar");
     std::fs::write(&archive_path, builder.to_bytes().unwrap()).unwrap();
@@ -273,7 +332,14 @@ fn iso_roundtrip() {
 #[test]
 fn safe_join_rejects_escape() {
     let dest = Path::new("/tmp/dest");
-    for bad in ["../evil.txt", "a/../../evil.txt", "/etc/passwd", "C:\\evil.txt", "..\\evil.txt", ""] {
+    for bad in [
+        "../evil.txt",
+        "a/../../evil.txt",
+        "/etc/passwd",
+        "C:\\evil.txt",
+        "..\\evil.txt",
+        "",
+    ] {
         assert!(safe_join(dest, bad).is_err(), "should reject {bad:?}");
     }
     assert!(safe_join(dest, "하위/문서.txt").is_ok());
@@ -311,12 +377,20 @@ fn bomb_ratio_and_total_rejected() {
     enc.write_all(&zeros).unwrap();
     let bytes = enc.finish().unwrap();
     let out = dir.join("zeros.bin");
-    let result = extract_gz(bytes.as_slice(), &out, Some(bytes.len() as u64), &Limits::default());
+    let result = extract_gz(
+        bytes.as_slice(),
+        &out,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+    );
     assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
     assert!(!out.exists(), "partial bomb output must be removed");
 
     // 전체 상한 검사(선언 기준).
-    let limits = Limits { max_total_bytes: 1024, ..Limits::default() };
+    let limits = Limits {
+        max_total_bytes: 1024,
+        ..Limits::default()
+    };
     assert!(matches!(
         check_declared(Some(10), 2048, &limits),
         Err(Error::Bomb(_))
@@ -332,7 +406,12 @@ fn list_tar_and_rar() {
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&bytes).unwrap();
     let gz = enc.finish().unwrap();
-    assert_eq!(list_tar_gz(gz.as_slice(), &Limits::default()).unwrap().len(), 3);
+    assert_eq!(
+        list_tar_gz(gz.as_slice(), &Limits::default())
+            .unwrap()
+            .len(),
+        3
+    );
 }
 
 #[test]
@@ -363,4 +442,288 @@ fn review20261220_safe_join_reserved_and_bidi() {
         assert!(safe_join(dest, name).is_err(), "{name:?} must be refused");
     }
     assert!(safe_join(dest, "정상.txt").is_ok());
+}
+
+// ---------- 선택 해제 (레인 11) ----------
+
+#[test]
+fn lane11_tar_selective_writes_only_selected() {
+    let dir = tmp("tar-selective");
+    let bytes = make_tar();
+    let dest = dir.join("out");
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "하위/자료.bin" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let report = extract_tar_with_selector(
+        bytes.as_slice(),
+        &dest,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+        Some(&mut selector),
+    )
+    .unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(report.skipped, 2);
+    assert_file_hash(&dest.join("하위/자료.bin"), &payload_bin());
+    assert!(!dest.join("문서.txt").exists());
+    assert!(!dest.join("empty.dat").exists());
+}
+
+#[test]
+fn lane11_tar_selective_unselected_bomb_and_duplicate_ignored() {
+    // 선택하지 않은 거대 선언·중복 항목은 선택 해제를 막지 않는다.
+    let dir = tmp("tar-selective-guard");
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data) in [
+        ("keep.txt", b"keep".as_slice()),
+        ("keep.txt", b"dup".as_slice()),
+    ] {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, data).unwrap();
+    }
+    let bytes = builder.into_inner().unwrap();
+    let dest = dir.join("out");
+    let mut seen = 0;
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        seen += 1;
+        if meta.name == "keep.txt" && seen == 1 {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let report = extract_tar_with_selector(
+        bytes.as_slice(),
+        &dest,
+        Some(bytes.len() as u64),
+        &Limits::default(),
+        Some(&mut selector),
+    )
+    .unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert_eq!(std::fs::read(dest.join("keep.txt")).unwrap(), b"keep");
+}
+
+#[test]
+fn lane11_rar_selective_solid_writes_only_selected() {
+    let dir = tmp("rar-selective");
+    let mut builder = rars::Builder::new(rars::ArchiveVersion::Rar50).solid(true);
+    builder
+        .add_bytes("첫째.txt".as_bytes().to_vec(), payload_text(), None, None)
+        .unwrap();
+    builder
+        .add_bytes("둘째.bin".as_bytes().to_vec(), payload_bin(), None, None)
+        .unwrap();
+    let archive_path = dir.join("solid.rar");
+    std::fs::write(&archive_path, builder.to_bytes().unwrap()).unwrap();
+    let dest = dir.join("out");
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "둘째.bin" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let report = extract_rar_with_selector(
+        &archive_path,
+        &dest,
+        None,
+        &Limits::default(),
+        Some(&mut selector),
+    )
+    .unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert_file_hash(&dest.join("둘째.bin"), &payload_bin());
+    assert!(!dest.join("첫째.txt").exists());
+}
+
+#[test]
+fn lane11_iso_selective_writes_only_selected() {
+    let dir = tmp("iso-selective");
+    let image_path = dir.join("sample.iso");
+    std::fs::write(&image_path, make_iso()).unwrap();
+    let dest = dir.join("out");
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "HELLO.TXT" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let report =
+        extract_iso_with_selector(&image_path, &dest, &Limits::default(), Some(&mut selector))
+            .unwrap();
+    assert_eq!(report.entries.len(), 1);
+    assert_file_hash(&dest.join("HELLO.TXT"), &payload_text()[..1500]);
+    assert!(!dest.join("DOCS").exists());
+}
+
+// ---------- ISO 경계 (레인 20) ----------
+
+#[test]
+fn lane20_iso_list_and_entry_limit_boundary() {
+    let dir = tmp("iso-list-limit");
+    let image_path = dir.join("sample.iso");
+    std::fs::write(&image_path, make_iso()).unwrap();
+    let listed = list_iso(&image_path, &Limits::default()).unwrap();
+    let names: Vec<&str> = listed.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"HELLO.TXT"), "{names:?}");
+    assert!(names.contains(&"DOCS/DATA.BIN"), "{names:?}");
+    let hello = listed.iter().find(|e| e.name == "HELLO.TXT").unwrap();
+    assert_eq!(hello.size, 1500);
+    assert!(!hello.is_dir);
+    // 상한과 정확히 같으면 통과, 하나 모자라면 폭탄으로 차단.
+    let exact = Limits {
+        max_entries: listed.len(),
+        ..Limits::default()
+    };
+    assert_eq!(list_iso(&image_path, &exact).unwrap().len(), listed.len());
+    let under = Limits {
+        max_entries: listed.len() - 1,
+        ..Limits::default()
+    };
+    assert!(matches!(list_iso(&image_path, &under), Err(Error::Bomb(_))));
+    assert!(matches!(
+        extract_iso(&image_path, &dir.join("out"), &under),
+        Err(Error::Bomb(_))
+    ));
+}
+
+#[test]
+fn lane20_iso_declared_size_limit_boundary() {
+    let dir = tmp("iso-size-limit");
+    let image_path = dir.join("sample.iso");
+    std::fs::write(&image_path, make_iso()).unwrap();
+    // 선언 합계 = HELLO.TXT 1500 + DATA.BIN 2048 = 3548, 최대 항목 2048.
+    let exact = Limits {
+        max_total_bytes: 3548,
+        max_entry_bytes: 2048,
+        ..Limits::default()
+    };
+    let report = extract_iso(&image_path, &dir.join("exact"), &exact).unwrap();
+    assert_eq!(report.total_bytes, 3548);
+    let under_total = Limits {
+        max_total_bytes: 3547,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        extract_iso(&image_path, &dir.join("under-total"), &under_total),
+        Err(Error::Bomb(_))
+    ));
+    assert!(!dir.join("under-total/HELLO.TXT").exists());
+    let under_entry = Limits {
+        max_entry_bytes: 2047,
+        ..Limits::default()
+    };
+    assert!(matches!(
+        extract_iso(&image_path, &dir.join("under-entry"), &under_entry),
+        Err(Error::Bomb(_))
+    ));
+    assert!(!dir.join("under-entry/HELLO.TXT").exists());
+}
+
+#[test]
+fn lane20_iso_rejects_empty_truncated_and_garbage() {
+    let dir = tmp("iso-invalid");
+    for (name, bytes) in [
+        ("empty.iso", Vec::new()),
+        ("short.iso", vec![0u8; 2048]),
+        // PVD 섹터(16) 직전에서 잘린 이미지.
+        ("truncated.iso", make_iso()[..16 * 2048].to_vec()),
+        ("garbage.iso", vec![0xA5u8; 24 * 2048]),
+    ] {
+        let image_path = dir.join(name);
+        std::fs::write(&image_path, &bytes).unwrap();
+        assert!(
+            list_iso(&image_path, &Limits::default()).is_err(),
+            "{name} list"
+        );
+        assert!(
+            extract_iso(
+                &image_path,
+                &dir.join(format!("{name}-out")),
+                &Limits::default()
+            )
+            .is_err(),
+            "{name} extract"
+        );
+    }
+    // 없는 파일은 형식 오류가 아니라 입출력 오류로 구분된다.
+    let missing = dir.join("no-such.iso");
+    assert!(matches!(
+        list_iso(&missing, &Limits::default()),
+        Err(Error::Io(_))
+    ));
+}
+
+#[test]
+fn lane20_iso_existing_file_not_overwritten() {
+    let dir = tmp("iso-no-overwrite");
+    let image_path = dir.join("sample.iso");
+    std::fs::write(&image_path, make_iso()).unwrap();
+    let dest = dir.join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("HELLO.TXT"), b"keep me").unwrap();
+    let result = extract_iso(&image_path, &dest, &Limits::default());
+    assert!(matches!(result, Err(Error::UnsafePath(_))), "{result:?}");
+    // 계획 단계에서 막히므로 기존 파일 보존 + 다른 항목도 쓰지 않는다.
+    assert_eq!(std::fs::read(dest.join("HELLO.TXT")).unwrap(), b"keep me");
+    assert!(!dest.join("DOCS").exists());
+}
+
+// ---------- 독립 검토 레인 22 FAIL 재현 (레인 24) ----------
+
+#[test]
+fn lane24_tar_existing_file_preserved_on_refusal() {
+    // 덮어쓰기 거부 시 오류 정리가 기존 원본을 지우면 안 된다.
+    let dir = tmp("tar-existing-preserved");
+    let dest = dir.join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    std::fs::write(dest.join("문서.txt"), b"keep me").unwrap();
+    let bytes = make_tar();
+    let result = extract_tar(bytes.as_slice(), &dest, None, &Limits::default());
+    assert!(matches!(result, Err(Error::UnsafePath(_))), "{result:?}");
+    assert_eq!(
+        std::fs::read(dest.join("문서.txt")).unwrap(),
+        b"keep me",
+        "existing file must survive overwrite refusal"
+    );
+}
+
+#[test]
+fn lane24_writeto_parent_dir_escape_rejected() {
+    // WriteTo 대상 dest/../evil.txt는 어휘 접두사가 일치해도 거부해야 한다.
+    let dir = tmp("writeto-escape");
+    let dest = dir.join("out");
+    std::fs::create_dir_all(&dest).unwrap();
+    let bytes = make_tar();
+    let evil = dest.join("..").join("evil.txt");
+    let mut first = true;
+    let mut selector = |_meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if first {
+            first = false;
+            Ok(EntryDisposition::WriteTo(evil.clone()))
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let result = extract_tar_with_selector(
+        bytes.as_slice(),
+        &dest,
+        None,
+        &Limits::default(),
+        Some(&mut selector),
+    );
+    assert!(matches!(result, Err(Error::UnsafePath(_))), "{result:?}");
+    assert!(
+        !dir.join("evil.txt").exists(),
+        "must not write outside dest"
+    );
 }

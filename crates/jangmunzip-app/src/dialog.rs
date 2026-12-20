@@ -191,7 +191,11 @@ mod imp {
     pub fn pick_folder() -> Option<PathBuf> {
         run(
             "zenity",
-            &["--file-selection", "--directory", "--title=압축할 폴더 선택"],
+            &[
+                "--file-selection",
+                "--directory",
+                "--title=압축할 폴더 선택",
+            ],
         )
         .or_else(|| run("kdialog", &["--getexistingdirectory", "."]))
     }

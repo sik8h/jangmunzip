@@ -9,10 +9,10 @@ pub mod motw;
 pub use jangmunzip_alz_egg as alz_egg;
 /// AZO decoder (xunazo port, zlib license).
 pub use jangmunzip_azo as azo;
-/// LEA block cipher (KS X 3246, clean-room).
-pub use jangmunzip_lea as lea;
 /// RAR/TAR/GZ/XZ/BZ2/ZST/ISO extraction (C2 lane).
 pub use jangmunzip_formats as formats;
+/// LEA block cipher (KS X 3246, clean-room).
+pub use jangmunzip_lea as lea;
 /// Windows shell integration planning (D2 lane).
 pub use jangmunzip_shell as shell;
 pub mod sevenz_ops;
@@ -81,6 +81,54 @@ impl ArchiveInput {
     }
 }
 
+/// True for blank/invisible padding that spoofs the extension:
+/// leading/trailing, next to a dot, or a run of two or more
+/// blank-looking characters. Covers ASCII space, unicode spaces,
+/// and blank-rendering fillers (U+2800 braille blank, U+3164 /
+/// U+115F / U+1160 / U+FFA0 Hangul fillers), plus invisible
+/// characters (variation selectors, U+034F, U+17B4/U+17B5, U+FFFC)
+/// when they sit next to a dot or at either end. A single internal
+/// space, or a variation selector inside an emoji name, still
+/// passes. Keep in sync with formats::safe_join.
+fn unicode_space_padding(part: &str) -> bool {
+    fn is_blank(c: char) -> bool {
+        matches!(c, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
+            | '\u{202F}' | '\u{205F}' | '\u{3000}'
+            | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}')
+    }
+    fn is_invisible(c: char) -> bool {
+        matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{FFFC}' | '\u{180B}'..='\u{180D}' | '\u{E0100}'..='\u{E01EF}')
+    }
+    let chars: Vec<char> = part.chars().collect();
+    chars.iter().enumerate().any(|(i, &c)| {
+        let at_edge = i == 0 || i + 1 == chars.len();
+        let next_to_dot =
+            (i > 0 && chars[i - 1] == '.') || (i + 1 < chars.len() && chars[i + 1] == '.');
+        if is_blank(c) {
+            at_edge
+                || next_to_dot
+                || (i > 0 && is_blank(chars[i - 1]))
+                || (i + 1 < chars.len() && is_blank(chars[i + 1]))
+        } else if is_invisible(c) {
+            // A variation selector after an emoji/symbol base (e.g.
+            // heart + U+FE0F before ".png") is ordinary presentation,
+            // not spoofing; after a letter/digit or after the dot it
+            // hides where the extension really starts.
+            let is_selector = matches!(c, '\u{FE00}'..='\u{FE0F}'
+                | '\u{180B}'..='\u{180D}' | '\u{E0100}'..='\u{E01EF}');
+            let emoji_presentation = is_selector
+                && i > 0
+                && i + 1 < chars.len()
+                && chars[i + 1] == '.'
+                && !chars[i - 1].is_alphanumeric();
+            (at_edge || next_to_dot) && !emoji_presentation
+        } else {
+            false
+        }
+    })
+}
+
 /// Validate one path component against Windows rules that enable
 /// traversal or aliasing tricks: ADS colon (`a.txt:evil`), reserved
 /// device names (`CON`, `aux.tar.gz`, `COM1`), trailing dot/space
@@ -92,17 +140,21 @@ pub fn validate_component(part: &str) -> Result<()> {
         || part == ".."
         || part.ends_with('.')
         || part.ends_with(' ')
-        || part
-            .chars()
-            .any(|c| {
-                matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
+        || part.chars().any(|c| {
+            matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*')
                     || (c as u32) < 0x20
                     || c == '\u{7F}'
                     // Bidi controls / BOM spoof the displayed extension
                     // (e.g. "file<RLO>exe.txt" renders as "filetxt.exe").
-                    || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                        | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
-            });
+                    || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                        | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}'
+                        | '\u{061C}' | '\u{180E}')
+        })
+        // Blank/invisible padding spoofs the extension (pushes it
+        // off-screen or mimics a stripped trailing space), a
+        // competitor CVE class. A single internal space in an
+        // ordinary name still passes.
+        || unicode_space_padding(part);
     if bad {
         return Err(Error::UnsafePath(part.to_string()));
     }
@@ -123,13 +175,47 @@ pub fn validate_component(part: &str) -> Result<()> {
         .to_uppercase();
     let reserved = matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
-            | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
-            | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     );
     if reserved {
         return Err(Error::UnsafePath(part.to_string()));
+    }
+    // 8.3 short-name alias (PROGRA~1, LONGFI~1.TXT): on Windows this
+    // can resolve into an existing folder/file inside dest under a
+    // different long name, bypassing duplicate/overwrite checks.
+    if let Some((head, tail)) = stem.rsplit_once('~') {
+        if !head.is_empty()
+            && head.chars().count() <= 6
+            && !tail.is_empty()
+            && tail.chars().all(|c| c.is_ascii_digit())
+        {
+            return Err(Error::UnsafePath(part.to_string()));
+        }
     }
     Ok(())
 }
@@ -154,8 +240,7 @@ pub fn enclosed_path(dest: &std::path::Path, entry_name: &str) -> Result<PathBuf
         match part {
             "" | "." => continue,
             _ => {
-                validate_component(part)
-                    .map_err(|_| Error::UnsafePath(entry_name.to_string()))?;
+                validate_component(part).map_err(|_| Error::UnsafePath(entry_name.to_string()))?;
                 out.push(part);
                 any = true;
             }
@@ -219,9 +304,7 @@ pub fn ensure_dest_dir(dest: &std::path::Path) -> Result<()> {
             }
             match std::fs::create_dir(dest) {
                 Ok(()) => Ok(()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    ensure_dest_dir(dest)
-                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => ensure_dest_dir(dest),
                 Err(e) => Err(Error::Io(e)),
             }
         }
@@ -257,6 +340,17 @@ pub fn ensure_parent_dirs(
             }
         }
     }
+    // TOCTOU narrowing: re-verify the whole chain right before the
+    // caller writes, so a link swapped in during creation is caught.
+    let mut cur = dest.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        let md = std::fs::symlink_metadata(&cur)
+            .map_err(|_| Error::UnsafePath(cur.display().to_string()))?;
+        if md.file_type().is_symlink() || !md.is_dir() {
+            return Err(Error::UnsafePath(cur.display().to_string()));
+        }
+    }
     Ok(())
 }
 
@@ -264,6 +358,17 @@ pub fn ensure_parent_dirs(
 /// exists at `target` (file, directory, or symlink), so existing data
 /// is never overwritten and symlink targets are never followed.
 pub fn create_new_file(target: &std::path::Path) -> Result<std::fs::File> {
+    // TOCTOU narrowing: refuse if the immediate parent became a link
+    // after ensure_parent_dirs checked it.
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            if let Ok(md) = std::fs::symlink_metadata(parent) {
+                if md.file_type().is_symlink() {
+                    return Err(Error::UnsafePath(target.display().to_string()));
+                }
+            }
+        }
+    }
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -418,10 +523,7 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
     file.seek(SeekFrom::Start(len - tail_len))?;
     let mut tail = vec![0u8; tail_len as usize];
     file.read_exact(&mut tail)?;
-    let eocd = match tail
-        .windows(4)
-        .rposition(|w| w == b"PK\x05\x06")
-    {
+    let eocd = match tail.windows(4).rposition(|w| w == b"PK\x05\x06") {
         Some(i) => i,
         None => return Ok(()),
     };
@@ -460,7 +562,10 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
             "entry count {total} exceeds limit 100000"
         )));
     }
-    if central_offset.checked_add(central_size).map_or(true, |end| end > len) {
+    if central_offset
+        .checked_add(central_size)
+        .map_or(true, |end| end > len)
+    {
         return Ok(());
     }
     file.seek(SeekFrom::Start(central_offset))?;
@@ -473,12 +578,9 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
         if pos + 46 > central.len() || &central[pos..pos + 4] != b"PK\x01\x02" {
             return Ok(());
         }
-        let name_len =
-            u16::from_le_bytes([central[pos + 28], central[pos + 29]]) as usize;
-        let extra_len =
-            u16::from_le_bytes([central[pos + 30], central[pos + 31]]) as usize;
-        let comment_len =
-            u16::from_le_bytes([central[pos + 32], central[pos + 33]]) as usize;
+        let name_len = u16::from_le_bytes([central[pos + 28], central[pos + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([central[pos + 30], central[pos + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([central[pos + 32], central[pos + 33]]) as usize;
         let name_start = pos + 46;
         let name_end = name_start + name_len;
         if name_end > central.len() {
@@ -507,10 +609,7 @@ mod publish_tests {
 
     #[test]
     fn publish_via_copy_never_overwrites() {
-        let dir = std::env::temp_dir().join(format!(
-            "jangmunzip-publish-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("jangmunzip-publish-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let temp = dir.join("temp.bin");

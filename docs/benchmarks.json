@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "kind": "jangmunzip-extraction-benchmark",
+  "generated_at": "2026-12-20T09:28:57Z",
+  "method": {
+    "script": "tools/bench.py",
+    "seed": 20261220,
+    "runs": 5,
+    "warmup_runs_discarded": 1,
+    "statistic": "median",
+    "archive_format": "ZIP, DEFLATE level 6 (Python zipfile)",
+    "verification": "extracted file count and total bytes checked after every run",
+    "scope": "ZIP extraction only; compression, other formats, and GUI interaction are not measured"
+  },
+  "environment": {
+    "platform": "Linux-7.0.0-58-generic-x86_64-with-glibc2.39",
+    "system": "Linux",
+    "release": "7.0.0-58-generic",
+    "machine": "x86_64",
+    "python": "3.12.3",
+    "cpu_count": 4,
+    "load_average_1m_5m_15m_at_finish": [
+      15.77,
+      11.97,
+      9.87
+    ]
+  },
+  "tools": {
+    "jangmunzip": {
+      "available": true,
+      "measured": true,
+      "file_name": "jangmunzip",
+      "size_bytes": 10553536,
+      "sha256": "92aed997061ba57b37dabe9d2f16776f6f31e19f974d2acc1d1365e675e0036e"
+    },
+    "unzip": {
+      "available": true,
+      "measured": true,
+      "file_name": "unzip"
+    },
+    "7z": {
+      "available": false,
+      "measured": false
+    }
+  },
+  "datasets": {
+    "text50": {
+      "files": 1,
+      "raw_bytes": 52428800,
+      "zip_bytes": 6421897
+    },
+    "random50": {
+      "files": 1,
+      "raw_bytes": 52428800,
+      "zip_bytes": 52444917
+    },
+    "many2000": {
+      "files": 2000,
+      "raw_bytes": 8192000,
+      "zip_bytes": 1707946
+    }
+  },
+  "results": {
+    "text50": {
+      "jangmunzip": {
+        "median_s": 0.7,
+        "min_s": 0.6,
+        "max_s": 1.249,
+        "mean_s": 0.778,
+        "runs_s": [
+          0.719,
+          0.621,
+          0.6,
+          1.249,
+          0.7
+        ]
+      },
+      "unzip": {
+        "median_s": 3.086,
+        "min_s": 1.286,
+        "max_s": 3.4,
+        "mean_s": 2.715,
+        "runs_s": [
+          2.608,
+          1.286,
+          3.197,
+          3.4,
+          3.086
+        ]
+      }
+    },
+    "random50": {
+      "jangmunzip": {
+        "median_s": 0.615,
+        "min_s": 0.267,
+        "max_s": 1.798,
+        "mean_s": 0.826,
+        "runs_s": [
+          0.45,
+          0.267,
+          1.798,
+          1.001,
+          0.615
+        ]
+      },
+      "unzip": {
+        "median_s": 2.286,
+        "min_s": 1.109,
+        "max_s": 2.505,
+        "mean_s": 1.99,
+        "runs_s": [
+          2.315,
+          2.286,
+          2.505,
+          1.109,
+          1.734
+        ]
+      }
+    },
+    "many2000": {
+      "jangmunzip": {
+        "median_s": 1.143,
+        "min_s": 0.831,
+        "max_s": 1.653,
+        "mean_s": 1.273,
+        "runs_s": [
+          0.831,
+          1.143,
+          1.653,
+          1.133,
+          1.602
+        ]
+      },
+      "unzip": {
+        "median_s": 1.427,
+        "min_s": 1.386,
+        "max_s": 2.07,
+        "mean_s": 1.582,
+        "runs_s": [
+          1.386,
+          2.07,
+          1.413,
+          1.427,
+          1.612
+        ]
+      }
+    }
+  },
+  "notes": [
+    "Times are process start to exit into a fresh directory.",
+    "A tool with measured=false was not on PATH; no numbers are claimed for it.",
+    "Check load_average and environment before comparing with other documents; a busy machine inflates absolute times."
+  ]
+}

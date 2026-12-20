@@ -36,11 +36,15 @@ const BLOCK_HEADER_LEN: usize = 4 + 18;
 
 fn fixture(name: &str) -> Vec<u8> {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let downloaded = manifest.join("../jangmunzip-alz-egg/tests/fixtures").join(name);
+    let downloaded = manifest
+        .join("../jangmunzip-alz-egg/tests/fixtures")
+        .join(name);
     if let Ok(data) = std::fs::read(&downloaded) {
         return data;
     }
-    let b64 = manifest.join("../../fixtures/small").join(format!("{name}.b64"));
+    let b64 = manifest
+        .join("../../fixtures/small")
+        .join(format!("{name}.b64"));
     if let Ok(text) = std::fs::read_to_string(&b64) {
         return base64_decode(&text);
     }
@@ -146,13 +150,20 @@ fn azo_stream<'a>(data: &'a [u8], scan_from: usize, entry: &Entry) -> (&'a [u8],
 fn check_fixture(name: &str, want_entries: usize) {
     let data = fixture(name);
     let arc = Archive::parse_egg(&[&data]).unwrap_or_else(|e| panic!("parse {name}: {e}"));
-    assert!(!arc.is_solid && !arc.is_split, "{name}: solid/split unexpected");
+    assert!(
+        !arc.is_solid && !arc.is_split,
+        "{name}: solid/split unexpected"
+    );
     assert_eq!(arc.entries.len(), want_entries, "{name}: entry count");
 
     let mut scan_from = 0usize;
     for entry in &arc.entries {
         assert_eq!(entry.method, Method::Azo, "{name}/{}: method", entry.name);
-        assert!(entry.encryption.is_none(), "{name}/{}: encrypted", entry.name);
+        assert!(
+            entry.encryption.is_none(),
+            "{name}/{}: encrypted",
+            entry.name
+        );
 
         let (raw, next) = azo_stream(&data, scan_from, entry);
         scan_from = next;
@@ -170,7 +181,12 @@ fn check_fixture(name: &str, want_entries: usize) {
         assert_eq!(crc, entry.crc32, "{name}/{}: crc32 vs archive", entry.name);
 
         if let Some((size, want_crc, want_sha)) = expected(&entry.name) {
-            assert_eq!(out.len() as u64, size, "{name}/{}: expected size", entry.name);
+            assert_eq!(
+                out.len() as u64,
+                size,
+                "{name}/{}: expected size",
+                entry.name
+            );
             assert_eq!(crc, want_crc, "{name}/{}: expected crc32", entry.name);
             assert_eq!(
                 sha256_hex(&out),

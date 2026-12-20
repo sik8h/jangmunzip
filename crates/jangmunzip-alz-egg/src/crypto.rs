@@ -45,7 +45,11 @@ fn wipe(buf: &mut [u8]) {
 fn crc32_update(mut crc: u32, byte: u8) -> u32 {
     crc ^= byte as u32;
     for _ in 0..8 {
-        crc = if crc & 1 != 0 { 0xEDB8_8320 ^ (crc >> 1) } else { crc >> 1 };
+        crc = if crc & 1 != 0 {
+            0xEDB8_8320 ^ (crc >> 1)
+        } else {
+            crc >> 1
+        };
     }
     crc
 }

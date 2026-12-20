@@ -1,7 +1,7 @@
 # 장문집 NSIS 설치판 빌드 (Windows)
 # 전제: NSIS 3.x(makensis)가 PATH에 있고, release EXE와 아이콘이 준비됨.
-# 사용법: pwsh packaging/nsis/build.ps1 [-Version 0.1.0]
-param([string]$Version = "0.1.0")
+# 사용법: pwsh packaging/nsis/build.ps1 [-Version 0.1.1]
+param([string]$Version = "0.1.1")
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
 $exe = Join-Path $root "target\release\jangmunzip.exe"

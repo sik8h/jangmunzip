@@ -180,10 +180,32 @@ pub fn is_unsafe_path(path: &str) -> bool {
                     .collect::<String>()
                     .to_uppercase()
                     .as_str(),
-                "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-                    | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7"
-                    | "COM8" | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5"
-                    | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+                "CON"
+                    | "PRN"
+                    | "AUX"
+                    | "NUL"
+                    | "CONIN$"
+                    | "CONOUT$"
+                    | "COM0"
+                    | "COM1"
+                    | "COM2"
+                    | "COM3"
+                    | "COM4"
+                    | "COM5"
+                    | "COM6"
+                    | "COM7"
+                    | "COM8"
+                    | "COM9"
+                    | "LPT0"
+                    | "LPT1"
+                    | "LPT2"
+                    | "LPT3"
+                    | "LPT4"
+                    | "LPT5"
+                    | "LPT6"
+                    | "LPT7"
+                    | "LPT8"
+                    | "LPT9"
             )
     })
 }
@@ -247,15 +269,37 @@ pub fn sanitize_folder_name(name: &str) -> String {
         cleaned.pop();
     }
     if cleaned.is_empty() {
-        return "압축 해제".to_string();
+        return "압축 풀기".to_string();
     }
     let upper = cleaned.to_uppercase();
     let reserved = matches!(
         upper.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-            | "COM0" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8"
-            | "COM9" | "LPT0" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7"
-            | "LPT8" | "LPT9"
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
     );
     if reserved {
         cleaned.push('_');
@@ -330,7 +374,11 @@ pub fn plan(
         return Err(blocks);
     }
 
-    let total_uncompressed: u64 = info.entries.iter().map(|e| e.size).fold(0u64, u64::saturating_add);
+    let total_uncompressed: u64 = info
+        .entries
+        .iter()
+        .map(|e| e.size)
+        .fold(0u64, u64::saturating_add);
 
     // 규칙 1: 압축 폭탄 비율 경고
     let mut warnings = Vec::new();
@@ -550,7 +598,10 @@ mod tests {
             vec![EntryInfo::file("a.txt", 1), EntryInfo::file("b.txt", 1)],
         );
         let p = plan(&a, &existing, &Options::default()).unwrap();
-        assert_eq!(p.destination, Destination::NewFolder("자료 (3)".to_string()));
+        assert_eq!(
+            p.destination,
+            Destination::NewFolder("자료 (3)".to_string())
+        );
 
         // 최상위 폴더 충돌 시 이름 변경 계획
         let b = info("x.zip", vec![EntryInfo::file("자료/파일.txt", 1)]);
@@ -567,7 +618,7 @@ mod tests {
         assert_eq!(sanitize_folder_name("CON"), "CON_");
         assert_eq!(sanitize_folder_name("a:b*c?"), "a_b_c_");
         assert_eq!(sanitize_folder_name("이름..."), "이름");
-        assert_eq!(sanitize_folder_name(""), "압축 해제");
+        assert_eq!(sanitize_folder_name(""), "압축 풀기");
     }
 
     #[test]

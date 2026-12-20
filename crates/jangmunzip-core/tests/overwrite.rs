@@ -66,15 +66,11 @@ fn overwrite_replaces_existing() {
 fn skip_keeps_existing_and_extracts_rest() {
     let (dir, zip) = fixture();
     let dest = dest_with_existing(&dir);
-    let files = extract_archive_with_policy(
-        &zip,
-        &dest,
-        None,
-        None,
-        OverwritePolicy::Skip,
-        &mut |_| true,
-    )
-    .unwrap();
+    let files =
+        extract_archive_with_policy(&zip, &dest, None, None, OverwritePolicy::Skip, &mut |_| {
+            true
+        })
+        .unwrap();
     assert_eq!(files.len(), 1);
     assert_eq!(std::fs::read(dest.join("src/a.txt")).unwrap(), b"old-a");
     assert_eq!(std::fs::read(dest.join("src/b.txt")).unwrap(), b"new-b");

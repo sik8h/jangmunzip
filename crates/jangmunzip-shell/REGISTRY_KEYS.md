@@ -2,7 +2,7 @@
 
 기준: `jangmunzip-docs/WINDOWS_SHELL.md`. 모든 키는
 `HKEY_CURRENT_USER\Software\Classes` 아래에만 만든다 (관리자 권한 없음).
-`<exe>`는 장문집 실행 파일 절대 경로다. 등록 연산 30건, 해제 연산 16건이며
+`<exe>`는 장문집 실행 파일 절대 경로다. 등록 연산 60건, 해제 연산 19건이며
 `src/registry_plan.rs`의 단위 테스트로 고정돼 있다.
 
 ## 등록 시 쓰는 키·값
@@ -59,18 +59,45 @@ HKCU\Software\Classes\.zip\OpenWithProgids   JangmunZip.Archive = ""
 기본 앱(UserChoice)은 해시로 보호돼 있어 쓰지 않는다. "연결 프로그램"
 후보로만 등록하고, 기본 앱 지정은 Windows 설정 안내까지만 한다.
 
+### Windows 설정 > 기본 앱 목록 (Capabilities)
+
+```
+HKCU\Software\JangmunZip\Capabilities
+  ApplicationName = "장문집"
+  ApplicationDescription = "광고 없이 가벼운 압축 프로그램"
+  ApplicationIcon = "<exe>,0"
+HKCU\Software\JangmunZip\Capabilities\FileAssociations
+  .zip = "JangmunZip.Archive"   (확장자 12종 동일)
+HKCU\Software\RegisteredApplications
+  JangmunZip = "Software\JangmunZip\Capabilities"
+HKCU\Software\Classes\Applications\jangmunzip.exe
+  FriendlyAppName = "장문집"
+HKCU\Software\Classes\Applications\jangmunzip.exe\shell\open\command
+  (기본값) = "\"<exe>\" --open \"%1\""
+HKCU\Software\Classes\Applications\jangmunzip.exe\SupportedTypes
+  .zip = ""   (확장자 12종 동일)
+```
+
+이 등록으로 Windows 설정 > 앱 > 기본 앱 목록과 "연결 프로그램" 선택
+화면에 장문집이 나타난다. 기본 앱 강제 지정은 Windows 정책상 불가하며,
+사용자가 설정에서 확장자별로 직접 골라야 더블클릭 시 장문집으로 열린다.
+단일 EXE는 정보 화면의 우클릭 메뉴 등록 버튼, 설치판은 설치 시 같은
+등록을 수행한다.
+
 ## 해제 시 지우는 것 (장문집이 만든 것만)
 
-키 전체 삭제 4건:
+키 전체 삭제 6건:
 
 ```
 HKCU\Software\Classes\*\shell\JangmunZip.Compress
 HKCU\Software\Classes\Directory\shell\JangmunZip.Compress
 HKCU\Software\Classes\Directory\Background\shell\JangmunZip.Open
 HKCU\Software\Classes\JangmunZip.Archive
+HKCU\Software\JangmunZip
+HKCU\Software\Classes\Applications\jangmunzip.exe
 ```
 
-값 삭제 12건: 위 확장자 12종의 `OpenWithProgids`에서 `JangmunZip.Archive` 값만.
+값 삭제 13건: 위 확장자 12종의 `OpenWithProgids`에서 `JangmunZip.Archive` 값과 `RegisteredApplications`의 `JangmunZip` 값만.
 다른 프로그램 키·값과 UserChoice는 건드리지 않는다. 없는 키·값 삭제는 성공으로
 취급한다(멱등).
 

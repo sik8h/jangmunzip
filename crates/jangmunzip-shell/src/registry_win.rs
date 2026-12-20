@@ -67,12 +67,7 @@ extern "system" {
 
 #[link(name = "shell32")]
 extern "system" {
-    fn SHChangeNotify(
-        event_id: u32,
-        flags: u32,
-        item1: *const c_void,
-        item2: *const c_void,
-    );
+    fn SHChangeNotify(event_id: u32, flags: u32, item1: *const c_void, item2: *const c_void);
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -127,9 +122,7 @@ fn set_string_value(key: &str, name: Option<&str>, value: &str) -> io::Result<()
     let code = unsafe {
         RegSetValueExW(
             guard.0,
-            wide_name
-                .as_ref()
-                .map_or(ptr::null(), |v| v.as_ptr()),
+            wide_name.as_ref().map_or(ptr::null(), |v| v.as_ptr()),
             0,
             REG_SZ,
             wide_value.as_ptr() as *const u8,

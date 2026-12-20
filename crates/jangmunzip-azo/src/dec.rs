@@ -160,10 +160,14 @@ impl Decoder<'_> {
             let prob1 = &mut self.literal.prob1[prev * 256..(prev + 1) * 256];
             let prob2 = &mut self.literal.prob2[pos_state * 256..(pos_state + 1) * 256];
             if state >= 0 {
-                symbol = self.arith.decode_tree(prob1, 8, PROB_BITS, PROB_MOVE_BITS)?;
+                symbol = self
+                    .arith
+                    .decode_tree(prob1, 8, PROB_BITS, PROB_MOVE_BITS)?;
                 Arith::update_prob(prob2, symbol, 8, PROB_BITS, PROB_MOVE_BITS);
             } else {
-                symbol = self.arith.decode_tree(prob2, 8, PROB_BITS, PROB_MOVE_BITS)?;
+                symbol = self
+                    .arith
+                    .decode_tree(prob2, 8, PROB_BITS, PROB_MOVE_BITS)?;
                 Arith::update_prob(prob1, symbol, 8, PROB_BITS, PROB_MOVE_BITS);
             }
             let (tot1, tot2) = Arith::calc_prob_sum(prob1, prob2, symbol, 8, PROB_BITS);
@@ -208,12 +212,9 @@ impl Decoder<'_> {
             )?;
             Ok(self.history_short_dist.get_and_update(index as usize))
         } else {
-            let dist_index = self.arith.decode_tree(
-                &mut self.prob_dist_index,
-                7,
-                PROB_BITS,
-                PROB_MOVE_BITS,
-            )?;
+            let dist_index =
+                self.arith
+                    .decode_tree(&mut self.prob_dist_index, 7, PROB_BITS, PROB_MOVE_BITS)?;
             let (mut dist, extra_bits) = self.table.dist_index_to_dist(dist_index);
             if extra_bits > 0 {
                 dist += self.arith.decode_direct(extra_bits)?;
@@ -242,10 +243,14 @@ impl Decoder<'_> {
             let prob1 = &mut self.prob_len.prob1[ctx * 128..(ctx + 1) * 128];
             let prob2 = &mut self.prob_len.prob2[pos_state * 128..(pos_state + 1) * 128];
             if state >= 0 {
-                len_index = self.arith.decode_tree(prob1, 7, PROB_BITS, PROB_MOVE_BITS)?;
+                len_index = self
+                    .arith
+                    .decode_tree(prob1, 7, PROB_BITS, PROB_MOVE_BITS)?;
                 Arith::update_prob(prob2, len_index, 7, PROB_BITS, PROB_MOVE_BITS);
             } else {
-                len_index = self.arith.decode_tree(prob2, 7, PROB_BITS, PROB_MOVE_BITS)?;
+                len_index = self
+                    .arith
+                    .decode_tree(prob2, 7, PROB_BITS, PROB_MOVE_BITS)?;
                 Arith::update_prob(prob1, len_index, 7, PROB_BITS, PROB_MOVE_BITS);
             }
             let (tot1, tot2) = Arith::calc_prob_sum(prob1, prob2, len_index, 7, PROB_BITS);
@@ -286,7 +291,9 @@ impl Decoder<'_> {
         }
         let len = self.history_len.get_and_update(history_index as usize);
         let pos = self.history_pos.get_and_update(history_index as usize);
-        let dist = (self.write_pos as u32).checked_sub(pos).ok_or(Error::CorruptBlock)?;
+        let dist = (self.write_pos as u32)
+            .checked_sub(pos)
+            .ok_or(Error::CorruptBlock)?;
         self.copy_match(dist, len)
     }
 }

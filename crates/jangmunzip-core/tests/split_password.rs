@@ -8,17 +8,18 @@ use sha2::{Digest, Sha256};
 use std::path::PathBuf;
 
 fn tmp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "jangmunzip-split-pw-{}-{name}",
-        std::process::id()
-    ));
+    let dir =
+        std::env::temp_dir().join(format!("jangmunzip-split-pw-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
 
 fn sha256(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 /// Incompressible-ish payload so split volumes actually multiply.
@@ -145,10 +146,15 @@ fn split_missing_volume_and_no_overwrite() {
             .unwrap();
     // Re-creating over existing volumes is refused, volumes preserved.
     let before = std::fs::read(&volumes[0]).unwrap();
-    assert!(
-        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
-            .is_err()
-    );
+    assert!(create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::Zip,
+        1,
+        &options,
+        &mut |_| true
+    )
+    .is_err());
     assert_eq!(std::fs::read(&volumes[0]).unwrap(), before);
 
     // Missing middle volume: list/extract fail before writing.
@@ -168,9 +174,15 @@ fn password_sevenz_aes256_roundtrip() {
         split_size: None,
         password: Some("비밀번호-1234!".to_string()),
     };
-    let created =
-        create_archive_with_options(&inputs, &out, CreateFormat::SevenZ, 1, &options, &mut |_| true)
-            .unwrap();
+    let created = create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::SevenZ,
+        1,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
     assert_eq!(created, vec![out.clone()]);
 
     let listing = list_archive(&out).unwrap();
@@ -209,15 +221,9 @@ fn password_zip_rejected_with_guidance() {
         split_size: None,
         password: Some("비밀번호-1234!".to_string()),
     };
-    let err = create_archive_with_options(
-        &inputs,
-        &out,
-        CreateFormat::Zip,
-        1,
-        &options,
-        &mut |_| true,
-    )
-    .unwrap_err();
+    let err =
+        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
+            .unwrap_err();
     assert!(err.to_string().contains("7Z"), "{err}");
     assert!(!out.exists());
 }
@@ -231,16 +237,221 @@ fn split_and_password_sevenz_roundtrip() {
         split_size: Some(16 * 1024),
         password: Some("비밀번호-1234!".to_string()),
     };
-    let volumes =
-        create_archive_with_options(&inputs, &out, CreateFormat::SevenZ, 0, &options, &mut |_| true)
-            .unwrap();
+    let volumes = create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::SevenZ,
+        0,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
     assert!(volumes.len() >= 2);
     let listing = list_archive(&volumes[0]).unwrap();
     assert!(listing.split && listing.encrypted);
     let dest = dir.join("out");
-    extract_archive_with_password(&volumes[0], &dest, None, Some("비밀번호-1234!"), &mut |_| {
-        true
-    })
+    extract_archive_with_password(
+        &volumes[0],
+        &dest,
+        None,
+        Some("비밀번호-1234!"),
+        &mut |_| true,
+    )
     .unwrap();
     assert_extracted(&dest, &doc, &bin);
+}
+
+// ---------- 분할·암호 경계 (레인 20) ----------
+
+fn lane20_split_zip(name: &str) -> (PathBuf, Vec<PathBuf>) {
+    let dir = tmp(name);
+    let (inputs, _, _) = make_inputs(&dir);
+    let out = dir.join("자료.zip");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: None,
+    };
+    let volumes =
+        create_archive_with_options(&inputs, &out, CreateFormat::Zip, 1, &options, &mut |_| true)
+            .unwrap();
+    assert!(volumes.len() >= 3, "volumes: {volumes:?}");
+    (dir, volumes)
+}
+
+#[test]
+fn lane20_split_missing_first_volume() {
+    let (dir, volumes) = lane20_split_zip("lane20-split-no-first");
+    std::fs::remove_file(&volumes[0]).unwrap();
+    // 둘째 볼륨으로 열어도 첫 볼륨 누락을 명시하고 쓰지 않는다.
+    let err = list_archive(&volumes[1]).unwrap_err();
+    assert!(err.to_string().contains("첫 볼륨"), "{err}");
+    let dest = dir.join("out");
+    assert!(extract_archive(&volumes[1], &dest, None, &mut |_| true).is_err());
+    assert!(!dest.join("자료/문서.txt").exists());
+}
+
+#[test]
+fn lane20_split_gap_names_missing_volume() {
+    let (_dir, volumes) = lane20_split_zip("lane20-split-gap");
+    std::fs::remove_file(&volumes[1]).unwrap();
+    let err = list_archive(&volumes[0]).unwrap_err();
+    assert!(err.to_string().contains(".002"), "{err}");
+}
+
+#[test]
+fn lane20_split_stray_far_volume_is_gap() {
+    let (dir, volumes) = lane20_split_zip("lane20-split-stray");
+    // 엉뚱한 .999가 있으면 연속성 검사가 중간 누락으로 막는다.
+    std::fs::write(dir.join("자료.zip.999"), b"stray").unwrap();
+    let err = list_archive(&volumes[0]).unwrap_err();
+    assert!(err.to_string().contains("누락"), "{err}");
+}
+
+#[test]
+fn lane20_split_truncated_last_volume() {
+    let (dir, volumes) = lane20_split_zip("lane20-split-truncated");
+    let last = volumes.last().unwrap();
+    let data = std::fs::read(last).unwrap();
+    std::fs::write(last, &data[..data.len() / 2]).unwrap();
+    assert!(list_archive(&volumes[0]).is_err());
+    let dest = dir.join("out");
+    assert!(extract_archive(&volumes[0], &dest, None, &mut |_| true).is_err());
+    assert!(!dest.join("자료/문서.txt").exists());
+}
+
+#[test]
+fn lane20_verify_password_unencrypted_always_ok() {
+    let dir = tmp("lane20-verify-plain");
+    let (inputs, _, _) = make_inputs(&dir);
+    for (format, name) in [
+        (CreateFormat::Zip, "plain.zip"),
+        (CreateFormat::SevenZ, "plain.7z"),
+    ] {
+        let out = dir.join(name);
+        create_archive_with_options(
+            &inputs,
+            &out,
+            format,
+            1,
+            &CreateOptions {
+                split_size: None,
+                password: None,
+            },
+            &mut |_| true,
+        )
+        .unwrap();
+        // 암호가 없으면 빈 비밀번호를 포함해 무엇이든 통과로 본다.
+        assert!(verify_password(&out, "").unwrap(), "{name}");
+        assert!(verify_password(&out, "아무거나").unwrap(), "{name}");
+    }
+}
+
+#[test]
+fn lane20_empty_password_rejected_on_encrypted_sevenz() {
+    let dir = tmp("lane20-empty-pw");
+    let (inputs, _, _) = make_inputs(&dir);
+    let out = dir.join("비밀.7z");
+    let options = CreateOptions {
+        split_size: None,
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::SevenZ,
+        1,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert!(verify_password(&out, "").is_err());
+    let dest = dir.join("out");
+    assert!(extract_archive_with_password(&out, &dest, None, Some(""), &mut |_| true).is_err());
+    assert!(!dest.join("자료/문서.txt").exists());
+}
+
+#[test]
+fn lane20_split_encrypted_wrong_password_and_missing_volume() {
+    let dir = tmp("lane20-split-pw-errors");
+    let (inputs, _, _) = make_inputs(&dir);
+    let out = dir.join("비밀자료.7z");
+    let options = CreateOptions {
+        split_size: Some(16 * 1024),
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    let volumes = create_archive_with_options(
+        &inputs,
+        &out,
+        CreateFormat::SevenZ,
+        0,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
+    assert!(volumes.len() >= 2);
+    // 틀린 비밀번호: 분할 합본 후에도 거부되고 아무것도 쓰지 않는다.
+    assert!(verify_password(&volumes[0], "틀린비밀번호").is_err());
+    let dest = dir.join("wrong");
+    assert!(extract_archive_with_password(
+        &volumes[0],
+        &dest,
+        None,
+        Some("틀린비밀번호"),
+        &mut |_| { true }
+    )
+    .is_err());
+    assert!(!dest.join("자료/문서.txt").exists());
+    // 볼륨이 빠지면 맞는 비밀번호여도 합본 단계에서 막힌다.
+    std::fs::remove_file(&volumes[1]).unwrap();
+    let err = verify_password(&volumes[0], "비밀번호-1234!").unwrap_err();
+    assert!(err.to_string().contains("누락"), "{err}");
+}
+
+/// 압축 불가 데이터는 COPY로 저장돼야 한다(LZMA 시도 후 저장으로
+/// 되돌리는 경로가 random50에서 120초를 넘겼다). 암호 체인
+/// (COPY+AES)도 함께 왕복 확인한다.
+#[test]
+fn sevenz_incompressible_copy_roundtrip() {
+    let dir = tmp("copy-7z");
+    let data = payload(99, 2 * 1024 * 1024);
+    let src = dir.join("난수.bin");
+    std::fs::write(&src, &data).unwrap();
+    let inputs = vec![ArchiveInput::new("난수.bin", src)];
+
+    let out = dir.join("난수.7z");
+    create_archive(&inputs, &out, CreateFormat::SevenZ, 1, &mut |_| true).unwrap();
+    let packed = std::fs::metadata(&out).unwrap().len();
+    assert!(
+        packed < data.len() as u64 + 64 * 1024,
+        "packed {packed} vs raw {}",
+        data.len()
+    );
+    let dest = dir.join("out");
+    extract_archive(&out, &dest, None, &mut |_| true).unwrap();
+    assert_eq!(
+        sha256(&std::fs::read(dest.join("난수.bin")).unwrap()),
+        sha256(&data)
+    );
+
+    let secret = dir.join("비밀난수.7z");
+    let options = CreateOptions {
+        split_size: None,
+        password: Some("비밀번호-1234!".to_string()),
+    };
+    create_archive_with_options(
+        &inputs,
+        &secret,
+        CreateFormat::SevenZ,
+        2,
+        &options,
+        &mut |_| true,
+    )
+    .unwrap();
+    let dest = dir.join("secret-out");
+    extract_archive_with_password(&secret, &dest, None, Some("비밀번호-1234!"), &mut |_| true)
+        .unwrap();
+    assert_eq!(
+        sha256(&std::fs::read(dest.join("난수.bin")).unwrap()),
+        sha256(&data)
+    );
 }

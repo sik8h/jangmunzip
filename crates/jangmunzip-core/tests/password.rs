@@ -22,8 +22,7 @@ fn fixture() -> PathBuf {
     // are NOT downloaded by fetch-fixtures.sh, so materialize the file
     // from the base64 copy (same approach as alz-egg/tests/fixtures.rs).
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let downloaded =
-        manifest.join("../jangmunzip-alz-egg/tests/fixtures/lorem_long_aes256.egg");
+    let downloaded = manifest.join("../jangmunzip-alz-egg/tests/fixtures/lorem_long_aes256.egg");
     if downloaded.exists() {
         return downloaded;
     }
@@ -133,4 +132,71 @@ fn smart_extract_password_gate() {
     for f in &files {
         assert!(f.exists(), "{}", f.display());
     }
+}
+
+/// WinZip AES fixture (method 99): AES-128 `aes128.txt`, AES-256
+/// `폴더/aes256.txt`, plus one plain entry. Password `jangmunzip-aes`.
+/// Generated with the zip crate's writer (MIT); see fixtures/README.md.
+fn aes_zip_fixture() -> PathBuf {
+    let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let b64 = manifest.join("../../fixtures/small/aes_zip.zip.b64");
+    let text = std::fs::read_to_string(&b64)
+        .unwrap_or_else(|e| panic!("fixture base64 {}: {e}", b64.display()));
+    let dir = std::env::temp_dir().join(format!(
+        "jangmunzip-aes-zip-fixture-{}-{}",
+        std::process::id(),
+        unique()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = dir.join("aes_zip.zip");
+    std::fs::write(&out, base64_decode(&text)).unwrap();
+    out
+}
+
+#[test]
+fn encrypted_zip_aes_password_flow() {
+    let src = aes_zip_fixture();
+    let listing = list_archive(&src).unwrap();
+    assert!(listing.encrypted, "AES zip must list as encrypted");
+    assert_eq!(listing.entries.len(), 3);
+
+    // No password: typed prompt signal, nothing written.
+    let dest = temp_dir("zip-aes-none");
+    let err = extract_archive(&src, &dest, None, &mut |_| true).unwrap_err();
+    assert!(matches!(err, Error::PasswordRequired), "{err:?}");
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+
+    // Wrong password: typed error from both verify and extract,
+    // and no partial output survives.
+    assert!(matches!(
+        verify_password(&src, "wrong-password"),
+        Err(Error::WrongPassword)
+    ));
+    let dest = temp_dir("zip-aes-wrong");
+    let err =
+        extract_archive_with_password(&src, &dest, None, Some("wrong-password"), &mut |_| true)
+            .unwrap_err();
+    assert!(matches!(err, Error::WrongPassword), "{err:?}");
+    assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
+
+    // Correct password: AES-128, AES-256 (Korean path) and the plain
+    // entry all extract with exact contents.
+    assert!(verify_password(&src, "jangmunzip-aes").unwrap());
+    let dest = temp_dir("zip-aes-ok");
+    let files =
+        extract_archive_with_password(&src, &dest, None, Some("jangmunzip-aes"), &mut |_| true)
+            .unwrap();
+    assert_eq!(files.len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(dest.join("aes128.txt")).unwrap(),
+        "AES-128 본문\n".repeat(50)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest.join("폴더/aes256.txt")).unwrap(),
+        "AES-256 본문, 한글 파일명\n".repeat(50)
+    );
+    assert_eq!(
+        std::fs::read_to_string(dest.join("plain.txt")).unwrap(),
+        "plain entry\n"
+    );
 }

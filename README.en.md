@@ -5,20 +5,20 @@ formats commonly received in Korea.
 
 [한국어](README.md)
 
-> **v0.1.0 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) — `jangmunzip.exe`, 7.82 MiB, single portable file. winget registration in progress.
+> **v0.1.1 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) — `jangmunzip.exe`, 7.83 MiB, single portable file. winget registration in progress.
 
 ## Principles
 
 - No ads, no account, no tracking, no network calls
 - Free for business and institutional use as well
-- Single portable EXE (v0.1.0 measured at 7.82 MiB)
+- Single portable EXE (v0.1.1 measured at 7.83 MiB)
 - Fully open source
 
 ## Supported formats
 
 | Format | Create | Extract | Notes |
 |---|---|---|---|
-| ZIP | Yes | Yes | Fast / normal / maximum |
+| ZIP | Yes | Yes | Fast / normal / maximum, AES-128/192/256 encrypted extraction |
 | 7Z | Yes | Yes | LZMA2, fast / normal / maximum |
 | ALZ | - | Yes | Extract only |
 | EGG | - | Yes | store/deflate/bzip2/LZMA/AZO, split and solid archives, ZipCrypto/AES/LEA encryption |
@@ -31,16 +31,27 @@ Creating ALZ, EGG, or RAR archives is intentionally not supported.
 ## Features
 
 - Automatic recovery of broken Korean filenames (CP949 / UTF-8 / macOS decomposed Hangul)
+- Encrypted ZIP extraction: AES-128/192/256 supported (creating password-protected ZIP archives is not supported)
 - Drag and drop, context menu "Compress / Extract smartly", preview and selective extraction
 - Path-traversal blocking, zip-bomb warnings, overwrite confirmation
 - Light/dark UI
 
 ## Current status (measured 2026-12-20)
 
-- v0.1.0 released: [download](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0) (`jangmunzip.exe`, 8,203,264 bytes, 7.82 MiB)
-- 125 tests passing (ZIP/7Z round-trip hashes, all ALZ/EGG methods and encryption, other formats, shell rules)
+- v0.1.1 released: [download](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.1) (`jangmunzip.exe`, 7.83 MiB)
+- 135 tests passing (ZIP/7Z round-trip hashes, all ALZ/EGG methods and encryption, other formats, shell rules)
 - winget registration in progress
 - Korean IME and real-screen checks pending real Windows hardware
+
+## Updating
+
+JangmunZip itself makes no network calls and has no auto-update. Download new versions from [GitHub Releases](https://github.com/sik8h/jangmunzip/releases) and replace the existing `jangmunzip.exe`.
+
+Once the winget registration PR is merged, you will be able to update with the command below. **It is not merged yet, so this does not work yet.**
+
+```powershell
+winget upgrade --id Jangmunin.JangmunZip
+```
 
 ## Build
 

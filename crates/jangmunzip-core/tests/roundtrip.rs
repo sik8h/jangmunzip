@@ -11,10 +11,7 @@ fn sha256_hex(data: &[u8]) -> String {
 }
 
 fn test_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "jangmunzip-test-{}-{tag}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("jangmunzip-test-{}-{tag}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     dir
@@ -40,7 +37,10 @@ fn make_inputs(dir: &Path) -> (Vec<ArchiveInput>, Vec<(String, String)>) {
     fs::create_dir_all(src.join("하위폴더")).unwrap();
     let files: Vec<(&str, Vec<u8>)> = vec![
         ("자료.bin", payload()),
-        ("하위폴더/문서.txt", "장문집 테스트 문서\n".repeat(500).into_bytes()),
+        (
+            "하위폴더/문서.txt",
+            "장문집 테스트 문서\n".repeat(500).into_bytes(),
+        ),
         ("empty.dat", Vec::new()),
     ];
     let mut inputs = Vec::new();
@@ -56,8 +56,8 @@ fn make_inputs(dir: &Path) -> (Vec<ArchiveInput>, Vec<(String, String)>) {
 
 fn assert_extracted(dest: &Path, hashes: &[(String, String)]) {
     for (name, expected) in hashes {
-        let data = fs::read(dest.join(name))
-            .unwrap_or_else(|e| panic!("missing extracted {name}: {e}"));
+        let data =
+            fs::read(dest.join(name)).unwrap_or_else(|e| panic!("missing extracted {name}: {e}"));
         assert_eq!(&sha256_hex(&data), expected, "hash mismatch for {name}");
     }
 }

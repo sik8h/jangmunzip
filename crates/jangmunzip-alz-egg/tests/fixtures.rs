@@ -14,7 +14,9 @@ fn fixture(name: &str) -> Vec<u8> {
     if let Ok(data) = std::fs::read(&downloaded) {
         return data;
     }
-    let b64 = manifest.join("../../fixtures/small").join(format!("{name}.b64"));
+    let b64 = manifest
+        .join("../../fixtures/small")
+        .join(format!("{name}.b64"));
     if let Ok(text) = std::fs::read_to_string(&b64) {
         return base64_decode(&text);
     }
@@ -55,22 +57,52 @@ fn base64_decode(text: &str) -> Vec<u8> {
 
 fn expected(name: &str) -> Option<(u64, &'static str)> {
     Some(match name {
-        "lorem_ipsum_short.txt" => (525, "ACFE59AFCFFCBE68A4DEE454D11F5BF78DFDEE32C77A03C1A50CF384418FE38F"),
-        "lorem_ipsum_long.pdf" => (66431, "4B3E49290B2399C2AB63886B0585B819AE7C6D9FA947F1B3DB53BD9DA62A2B10"),
-        "lorem_ipsum_long.tif" => (1195080, "162D8B99FD7E695BD3E8C790493C93B649A76996F4E129C818A366614977EC67"),
-        "lorem_ipsum_medium.txt" => (3950, "5DEA92AB15A3A73AF46B0AFBF793C109B576E35C62CE9DB703E7F4088F2E8A07"),
-        "lorem_ipsum_long.txt" => (15238, "D63CFF6C64AB12F1C08A298F7B3A0C27F19A9822D2C6C7156D676D62265DB46E"),
-        "lorem_ipsum.zip" => (1242971, "F7E4474594F6B6C8EB4A38A86C5391761AC8C8B8F8CFE2D35101A1B43B467BCC"),
+        "lorem_ipsum_short.txt" => (
+            525,
+            "ACFE59AFCFFCBE68A4DEE454D11F5BF78DFDEE32C77A03C1A50CF384418FE38F",
+        ),
+        "lorem_ipsum_long.pdf" => (
+            66431,
+            "4B3E49290B2399C2AB63886B0585B819AE7C6D9FA947F1B3DB53BD9DA62A2B10",
+        ),
+        "lorem_ipsum_long.tif" => (
+            1195080,
+            "162D8B99FD7E695BD3E8C790493C93B649A76996F4E129C818A366614977EC67",
+        ),
+        "lorem_ipsum_medium.txt" => (
+            3950,
+            "5DEA92AB15A3A73AF46B0AFBF793C109B576E35C62CE9DB703E7F4088F2E8A07",
+        ),
+        "lorem_ipsum_long.txt" => (
+            15238,
+            "D63CFF6C64AB12F1C08A298F7B3A0C27F19A9822D2C6C7156D676D62265DB46E",
+        ),
+        "lorem_ipsum.zip" => (
+            1242971,
+            "F7E4474594F6B6C8EB4A38A86C5391761AC8C8B8F8CFE2D35101A1B43B467BCC",
+        ),
         // azomulti.egg stores the lorem entries under .sys names.
-        "lorem_ipsum_short_txt.sys" => (525, "ACFE59AFCFFCBE68A4DEE454D11F5BF78DFDEE32C77A03C1A50CF384418FE38F"),
-        "lorem_ipsum_medium_txt.sys" => (3950, "5DEA92AB15A3A73AF46B0AFBF793C109B576E35C62CE9DB703E7F4088F2E8A07"),
-        "lorem_ipsum_long_tif.sys" => (1195080, "162D8B99FD7E695BD3E8C790493C93B649A76996F4E129C818A366614977EC67"),
+        "lorem_ipsum_short_txt.sys" => (
+            525,
+            "ACFE59AFCFFCBE68A4DEE454D11F5BF78DFDEE32C77A03C1A50CF384418FE38F",
+        ),
+        "lorem_ipsum_medium_txt.sys" => (
+            3950,
+            "5DEA92AB15A3A73AF46B0AFBF793C109B576E35C62CE9DB703E7F4088F2E8A07",
+        ),
+        "lorem_ipsum_long_tif.sys" => (
+            1195080,
+            "162D8B99FD7E695BD3E8C790493C93B649A76996F4E129C818A366614977EC67",
+        ),
         _ => return None,
     })
 }
 
 fn sha256_hex(data: &[u8]) -> String {
-    Sha256::digest(data).iter().map(|b| format!("{b:02X}")).collect()
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect()
 }
 
 /// Extract everything; assert size, archive CRC32, and known SHA-256.
@@ -113,7 +145,11 @@ fn alz_deflate() {
 
 #[test]
 fn egg_store_and_deflate() {
-    for name in ["defaults.egg", "defaults_nocompress.egg", "defaults_normal.egg"] {
+    for name in [
+        "defaults.egg",
+        "defaults_nocompress.egg",
+        "defaults_normal.egg",
+    ] {
         let arc = egg(name);
         assert_eq!(arc.entries.len(), 6, "{name}");
         check_all(&arc);
@@ -131,7 +167,10 @@ fn egg_bzip2() {
 fn egg_lzma() {
     for name in ["default_lzma_pri_compress_ratio.egg", "lzma_simple.egg"] {
         let arc = egg(name);
-        assert!(arc.entries.iter().any(|e| e.method == Method::Lzma), "{name}");
+        assert!(
+            arc.entries.iter().any(|e| e.method == Method::Lzma),
+            "{name}"
+        );
         check_all(&arc);
     }
 }
@@ -203,8 +242,14 @@ const PASSWORD: &str = "password12345!";
 fn egg_zipcrypto() {
     for name in ["lorem_long_zipEnc.egg", "testzipenc.egg"] {
         let arc = egg(name);
-        assert!(arc.entries.iter().all(|e| e.encryption == Some(0)), "{name}");
-        assert!(arc.entries.iter().all(|e| e.enc_header.len() == 12), "{name}");
+        assert!(
+            arc.entries.iter().all(|e| e.encryption == Some(0)),
+            "{name}"
+        );
+        assert!(
+            arc.entries.iter().all(|e| e.enc_header.len() == 12),
+            "{name}"
+        );
         check_all_password(&arc, Some(PASSWORD));
     }
 }
@@ -317,4 +362,79 @@ fn rejects_garbage() {
     assert!(Archive::parse_egg(&[b"not an egg archive"]).is_err());
     assert!(Archive::parse_alz(b"not an alz archive").is_err());
     assert!(Archive::parse_egg(&[]).is_err());
+}
+
+// ---------- 암호·디코더 경계 (레인 20) ----------
+
+#[test]
+fn lane20_egg_empty_password_rejected_all_encryption() {
+    for name in [
+        "lorem_long_zipEnc.egg",
+        "lorem_long_aes128.egg",
+        "lorem_long_aes256.egg",
+        "lorem_long_store_lea128.egg",
+        "lorem_long_store_lea256.egg",
+    ] {
+        let arc = egg(name);
+        let result = arc.extract_all_with_password(Some(""));
+        assert!(
+            matches!(
+                result,
+                Err(Error::WrongPassword) | Err(Error::CrcMismatch { .. })
+            ),
+            "{name} empty password: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn lane20_egg_split_volume_order_and_duplicate() {
+    let v1 = fixture("number.vol1.egg");
+    let v2 = fixture("number.vol2.egg");
+    // 순서가 바뀌거나 같은 볼륨이 중복되면 조용히 합치지 않는다.
+    assert!(Archive::parse_egg(&[&v2, &v1]).is_err());
+    assert!(Archive::parse_egg(&[&v1, &v1]).is_err());
+    // 둘째 볼륨만으로는 전체와 같은 결과가 나오지 않는다.
+    let full = Archive::parse_egg(&[&v1, &v2])
+        .unwrap()
+        .extract_all()
+        .unwrap();
+    match Archive::parse_egg(&[&v2]) {
+        Ok(arc) => assert_ne!(arc.extract_all().unwrap_or_default(), full),
+        Err(_) => {}
+    }
+}
+
+#[test]
+fn lane20_decode_public_boundaries() {
+    use jangmunzip_alz_egg::{decode_cp949, decode_shift_jis, decode_single_byte};
+    // 빈 입력은 오류 없이 빈 문자열.
+    assert_eq!(decode_cp949(b""), (String::new(), false));
+    assert_eq!(decode_shift_jis(b""), (String::new(), false));
+    assert_eq!(decode_single_byte(b"", 1252), Some((String::new(), false)));
+    // 지원하지 않는 코드페이지는 None (936/950은 의도적 미지원).
+    for cp in [0u16, 936, 949, 950, 1259, 65001] {
+        assert_eq!(decode_single_byte(b"abc", cp), None, "cp{cp}");
+    }
+    // CP1252 0x80 = 유로 기호, 미정의 바이트(0x81)는 오류 표시.
+    let (text, errors) = decode_single_byte(&[0x80, b'A'], 1252).unwrap();
+    assert_eq!(text, "\u{20AC}A");
+    assert!(!errors);
+    let (text, errors) = decode_single_byte(&[0x81], 1252).unwrap();
+    assert_eq!(text, "\u{FFFD}");
+    assert!(errors);
+    // Shift-JIS 반각 가타카나와 잘린 선행 바이트.
+    let (text, errors) = decode_shift_jis(&[0xB6]);
+    assert_eq!(text, "\u{FF76}");
+    assert!(!errors);
+    let (text, errors) = decode_shift_jis(&[0x82]);
+    assert_eq!(text, "\u{FFFD}");
+    assert!(errors);
+    // CP949 잘린 선행 바이트와 0x80 경계.
+    let (text, errors) = decode_cp949(&[0x81]);
+    assert_eq!(text, "\u{FFFD}");
+    assert!(errors);
+    let (text, errors) = decode_cp949(&[0x80]);
+    assert_eq!(text, "\u{80}");
+    assert!(!errors);
 }

@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 //! 장문집 앱: UI A안 + core 연결.
 //! 파일 열기→목록, 알아서 풀기, 선택 풀기, 폴더 압축(ZIP/7Z),
 //! 진행률(스레드+취소), 오류 표시. 파일 대화상자는 dialog 모듈(무의존).
@@ -8,9 +10,9 @@ slint::include_modules!();
 
 use jangmunzip_core::archive_ops::{
     collect_inputs, create_archive, create_archive_with_options, detect_format,
-    extract_archive_with_policy, find_conflicts, is_archive,
-    list_archive, smart_extract, smart_extract_with_password, verify_password, ArchiveListing,
-    CreateFormat, CreateOptions, OverwritePolicy, Progress,
+    extract_archive_with_policy, find_conflicts, is_archive, list_archive, smart_extract,
+    smart_extract_with_password, verify_password, ArchiveListing, CreateFormat, CreateOptions,
+    OverwritePolicy, Progress,
 };
 use jangmunzip_core::ArchiveInput;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
@@ -125,6 +127,15 @@ fn refresh_entries(ui: &MainWindow, state: &SharedState) {
         .collect();
     let total = listing.entries.len();
     let shown = rows.len();
+    // 키보드 커서를 표시 범위 안으로 유지 (검색·토글 후에도)
+    let cursor = ui.get_cursor_index();
+    ui.set_cursor_index(if shown == 0 {
+        -1
+    } else if cursor < 0 {
+        0
+    } else {
+        cursor.min(shown as i32 - 1)
+    });
     ui.set_entries(ModelRc::from(Rc::new(VecModel::from(rows))));
     ui.set_status_left(
         format!(
@@ -138,6 +149,83 @@ fn refresh_entries(ui: &MainWindow, state: &SharedState) {
         )
         .into(),
     );
+}
+
+/// 우클릭 메뉴 등록 상태 문구와 버튼 활성화를 정보 화면에 반영한다.
+fn refresh_shell_status(ui: &MainWindow) {
+    #[cfg(windows)]
+    {
+        use jangmunzip_core::shell::registry_win::registered_exe_path;
+        match registered_exe_path() {
+            Ok(Some(path)) => {
+                let current = std::env::current_exe()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                if jangmunzip_core::shell::registry_plan::needs_reregister(
+                    Some(&path),
+                    &current,
+                ) {
+                    ui.set_shell_registered(false);
+                    ui.set_shell_status(
+                        format!("우클릭 메뉴가 다른 위치({path})로 등록돼 있습니다. 다시 등록해 주세요")
+                            .into(),
+                    );
+                } else {
+                    ui.set_shell_registered(true);
+                    ui.set_shell_status("탐색기 우클릭 메뉴가 등록돼 있습니다".into());
+                }
+            }
+            Ok(None) => {
+                ui.set_shell_registered(false);
+                ui.set_shell_status(
+                    "탐색기 우클릭 메뉴가 등록돼 있지 않습니다 (관리자 권한 없이 현재 사용자 계정에 등록)"
+                        .into(),
+                );
+            }
+            Err(e) => {
+                ui.set_shell_registered(false);
+                ui.set_shell_status(format!("등록 상태를 확인할 수 없습니다: {e}").into());
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        ui.set_shell_supported(false);
+        ui.set_shell_registered(false);
+        ui.set_shell_status("우클릭 메뉴 등록은 Windows에서만 쓸 수 있습니다".into());
+    }
+}
+
+fn shell_register(ui: &MainWindow) {
+    #[cfg(windows)]
+    {
+        match std::env::current_exe() {
+            Ok(exe) => {
+                let path = exe.to_string_lossy().into_owned();
+                match jangmunzip_core::shell::registry_win::register(&path) {
+                    Ok(()) => ui.set_status_right("우클릭 메뉴를 등록했습니다".into()),
+                    Err(e) => show_error(ui, &format!("우클릭 메뉴 등록 실패: {e}")),
+                }
+            }
+            Err(e) => show_error(ui, &format!("실행 파일 경로를 확인할 수 없습니다: {e}")),
+        }
+    }
+    #[cfg(not(windows))]
+    show_error(ui, "우클릭 메뉴 등록은 Windows에서만 쓸 수 있습니다");
+    refresh_shell_status(ui);
+}
+
+fn shell_unregister(ui: &MainWindow) {
+    #[cfg(windows)]
+    {
+        match jangmunzip_core::shell::registry_win::unregister() {
+            Ok(()) => ui.set_status_right("우클릭 메뉴 등록을 해제했습니다".into()),
+            Err(e) => show_error(ui, &format!("우클릭 메뉴 등록 해제 실패: {e}")),
+        }
+    }
+    #[cfg(not(windows))]
+    show_error(ui, "우클릭 메뉴 등록은 Windows에서만 쓸 수 있습니다");
+    refresh_shell_status(ui);
 }
 
 fn show_error(ui: &MainWindow, msg: &str) {
@@ -162,17 +250,15 @@ fn open_archive(ui: &MainWindow, state: &SharedState, path: PathBuf) {
                 )
                 .into(),
             );
-            ui.set_archive_badge(
-                if !listing.warnings.is_empty() {
-                    "경고".into()
-                } else if listing.encrypted {
-                    "암호 걸림".into()
-                } else if listing.split {
-                    "분할 압축".into()
-                } else {
-                    "".into()
-                },
-            );
+            ui.set_archive_badge(if !listing.warnings.is_empty() {
+                "경고".into()
+            } else if listing.encrypted {
+                "암호 걸림".into()
+            } else if listing.split {
+                "분할 압축".into()
+            } else {
+                "".into()
+            });
             if listing.warnings.is_empty() {
                 ui.set_status_right("목록 읽기 완료".into());
             } else {
@@ -213,7 +299,11 @@ fn setup_compress_multi(ui: &MainWindow, state: &SharedState, sources: Vec<PathB
         .map(|i| std::fs::metadata(&i.source).map(|m| m.len()).unwrap_or(0))
         .sum();
     let label = if sources.len() > 1 {
-        format!("{first_name} 외 {}개 · {}", sources.len() - 1, human_size(total))
+        format!(
+            "{first_name} 외 {}개 · {}",
+            sources.len() - 1,
+            human_size(total)
+        )
     } else {
         format!("{first_name} · {}", human_size(total))
     };
@@ -412,18 +502,29 @@ fn start_extract_all(
         return;
     }
     let password = state.borrow().password.clone();
-    run_job(ui, busy, cancel, "알아서 푸는 중", SCREEN_LIST, move |cb| {
-        smart_extract_with_password(&path, password.as_deref(), cb)
-            .map(|(dest, files, warnings)| {
-                let warn = if warnings.is_empty() {
-                    String::new()
-                } else {
-                    format!(" (경고: {})", warnings.join(" / "))
-                };
-                format!("{}개 파일을 {}에 풀었습니다{warn}", files.len(), dest.display())
-            })
-            .map_err(|e| e.to_string())
-    });
+    run_job(
+        ui,
+        busy,
+        cancel,
+        "알아서 푸는 중",
+        SCREEN_LIST,
+        move |cb| {
+            smart_extract_with_password(&path, password.as_deref(), cb)
+                .map(|(dest, files, warnings)| {
+                    let warn = if warnings.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" (경고: {})", warnings.join(" / "))
+                    };
+                    format!(
+                        "{}개 파일을 {}에 풀었습니다{warn}",
+                        files.len(),
+                        dest.display()
+                    )
+                })
+                .map_err(|e| e.to_string())
+        },
+    );
 }
 
 fn start_extract_selected(
@@ -462,9 +563,7 @@ fn start_extract_selected(
     match find_conflicts(&path, &dest, Some(&selected)) {
         Ok(conflicts) if !conflicts.is_empty() => {
             let shown: Vec<&str> = conflicts.iter().take(5).map(|c| c.as_str()).collect();
-            ui.set_conflict_title(
-                format!("이미 있는 파일 {}개", conflicts.len()).into(),
-            );
+            ui.set_conflict_title(format!("이미 있는 파일 {}개", conflicts.len()).into());
             ui.set_conflict_detail(
                 format!(
                     "{} 폴더에 같은 이름이 있습니다:\n{}{}\n\n덮어쓰면 기존 파일이 교체됩니다. 기본값은 취소입니다.",
@@ -507,11 +606,25 @@ fn run_extract_selected(
     };
     let Some(path) = path else { return };
     let password = state.borrow().password.clone();
-    run_job(ui, busy, cancel, "선택한 항목 푸는 중", SCREEN_LIST, move |cb| {
-        extract_archive_with_policy(&path, &dest, Some(&selected), password.as_deref(), policy, cb)
+    run_job(
+        ui,
+        busy,
+        cancel,
+        "선택한 항목 푸는 중",
+        SCREEN_LIST,
+        move |cb| {
+            extract_archive_with_policy(
+                &path,
+                &dest,
+                Some(&selected),
+                password.as_deref(),
+                policy,
+                cb,
+            )
             .map(|files| format!("{}개 파일을 {}에 풀었습니다", files.len(), dest.display()))
             .map_err(|e| e.to_string())
-    });
+        },
+    );
 }
 
 /// Compress start, reading options from the UI properties.
@@ -540,7 +653,10 @@ fn start_compress(
     };
     let password = if password_on {
         if format != 1 {
-            show_error(ui, "암호 압축은 7Z AES-256만 지원합니다. 형식을 7Z로 바꿔 주세요");
+            show_error(
+                ui,
+                "암호 압축은 7Z AES-256만 지원합니다. 형식을 7Z로 바꿔 주세요",
+            );
             return;
         }
         if pw_text.is_empty() {
@@ -595,9 +711,12 @@ fn start_compress(
             let mut removed = true;
             for cand in [&output, &first_output] {
                 if let Ok(md) = cand.symlink_metadata() {
-                    if md.file_type().is_symlink() || md.is_dir() {
-                        removed = false;
-                    } else if std::fs::remove_file(cand).is_err() {
+                    // Symlinks/dirs are never removed; a failed removal
+                    // of a regular file also blocks the overwrite.
+                    if md.file_type().is_symlink()
+                        || md.is_dir()
+                        || std::fs::remove_file(cand).is_err()
+                    {
                         removed = false;
                     }
                 }
@@ -637,31 +756,37 @@ fn start_compress(
             return;
         }
     }
-    run_job(ui, busy, cancel, "압축하는 중", SCREEN_LIST, move |cb| {
-        let inputs = collect_multi(&sources)?;
-        if inputs.is_empty() {
-            return Err("압축할 파일이 없습니다".into());
-        }
-        let options = CreateOptions {
-            split_size,
-            password,
-        };
-        create_archive_with_options(&inputs, &output, fmt, level, &options, cb)
-            .map(|files| {
-                if files.len() > 1 {
-                    format!(
-                        "{} 외 {}개 볼륨으로 만들었습니다",
-                        files[0].display(),
-                        files.len() - 1
-                    )
-                } else {
-                    format!("{} 만들었습니다", output.display())
-                }
-            })
-            .map_err(|e| e.to_string())
-    });
+    run_job(
+        ui,
+        busy,
+        cancel,
+        "압축하는 중",
+        SCREEN_LIST,
+        move |cb| {
+            let inputs = collect_multi(&sources)?;
+            if inputs.is_empty() {
+                return Err("압축할 파일이 없습니다".into());
+            }
+            let options = CreateOptions {
+                split_size,
+                password,
+            };
+            create_archive_with_options(&inputs, &output, fmt, level, &options, cb)
+                .map(|files| {
+                    if files.len() > 1 {
+                        format!(
+                            "{} 외 {}개 볼륨으로 만들었습니다",
+                            files[0].display(),
+                            files.len() - 1
+                        )
+                    } else {
+                        format!("{} 만들었습니다", output.display())
+                    }
+                })
+                .map_err(|e| e.to_string())
+        },
+    );
 }
-
 
 /// Command-line contract. The Explorer verbs and the Win11 menu call
 /// `--smart-extract <archive>`, `--open <path>` and
@@ -724,15 +849,121 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     ))
 }
 
+/// The binary uses the Windows GUI subsystem so launching the app (or
+/// the Explorer verbs) never flashes a terminal window. Headless CLI
+/// modes still need output: attach to the parent process console when
+/// there is one (terminal launch) and point only missing standard
+/// handles at it. Inherited pipe/file redirection (for example
+/// `--password-stdin` or `--list > file`) must be preserved. From
+/// Explorer there is no parent console, AttachConsole fails, and the
+/// command runs silently as before.
+#[cfg(windows)]
+fn attach_parent_console() {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process_id: u32) -> i32;
+        fn CreateFileW(
+            name: *const u16,
+            access: u32,
+            share: u32,
+            security: *mut std::ffi::c_void,
+            disposition: u32,
+            flags: u32,
+            template: *mut std::ffi::c_void,
+        ) -> *mut std::ffi::c_void;
+        fn SetStdHandle(which: u32, handle: *mut std::ffi::c_void) -> i32;
+        fn GetStdHandle(which: u32) -> *mut std::ffi::c_void;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
+    const FILE_SHARE_READ_WRITE: u32 = 0x3;
+    const OPEN_EXISTING: u32 = 3;
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6; // -10
+    const STD_OUTPUT_HANDLE: u32 = 0xFFFF_FFF5; // -11
+    const STD_ERROR_HANDLE: u32 = 0xFFFF_FFF4; // -12
+    unsafe {
+        // A valid inherited handle may be a pipe or redirected file;
+        // replacing it with the console would break that redirection.
+        let missing = |which: u32| {
+            let handle = GetStdHandle(which);
+            handle.is_null() || handle as isize == -1
+        };
+        let need_input = missing(STD_INPUT_HANDLE);
+        let need_output = missing(STD_OUTPUT_HANDLE);
+        let need_error = missing(STD_ERROR_HANDLE);
+        if !need_input && !need_output && !need_error {
+            return;
+        }
+        if AttachConsole(ATTACH_PARENT_PROCESS) == 0 {
+            return;
+        }
+        if need_output || need_error {
+            let conout: Vec<u16> = "CONOUT$\0".encode_utf16().collect();
+            let out = CreateFileW(
+                conout.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if !out.is_null() && out as isize != -1 {
+                if need_output {
+                    SetStdHandle(STD_OUTPUT_HANDLE, out);
+                }
+                if need_error {
+                    SetStdHandle(STD_ERROR_HANDLE, out);
+                }
+            }
+        }
+        if need_input {
+            let conin: Vec<u16> = "CONIN$\0".encode_utf16().collect();
+            let input = CreateFileW(
+                conin.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ_WRITE,
+                std::ptr::null_mut(),
+                OPEN_EXISTING,
+                0,
+                std::ptr::null_mut(),
+            );
+            if !input.is_null() && input as isize != -1 {
+                SetStdHandle(STD_INPUT_HANDLE, input);
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn attach_parent_console() {}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let action = parse_cli(&args)?;
+    let action = match parse_cli(&args) {
+        Ok(action) => action,
+        Err(e) => {
+            attach_parent_console();
+            return Err(e.into());
+        }
+    };
+    if matches!(
+        action,
+        CliAction::Selftest | CliAction::List(_) | CliAction::SmartExtract { .. }
+    ) {
+        attach_parent_console();
+    }
     // Headless helpers (also what the Explorer menu invokes).
     match &action {
         CliAction::Selftest => return selftest(),
         CliAction::List(path) => {
             let listing = list_archive(path).map_err(|e| e.to_string())?;
-            println!("format={} entries={}", listing.format.label(), listing.entries.len());
+            println!(
+                "format={} entries={}",
+                listing.format.label(),
+                listing.entries.len()
+            );
             for e in &listing.entries {
                 println!("{}\t{}\t{}", e.size, e.packed_size.unwrap_or(0), e.name);
             }
@@ -916,37 +1147,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         });
     }
-    handler!(on_entry_toggled, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
-        let entries = ui.get_entries();
-        if let Some(row) = entries.row_data(index as usize) {
-            let name = row.name.to_string();
-            let mut st = state.borrow_mut();
-            if !st.selected.remove(&name) {
-                st.selected.insert(name);
+    handler!(
+        on_entry_toggled,
+        |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
+            let entries = ui.get_entries();
+            if let Some(row) = entries.row_data(index as usize) {
+                let name = row.name.to_string();
+                let mut st = state.borrow_mut();
+                if !st.selected.remove(&name) {
+                    st.selected.insert(name);
+                }
+                drop(st);
+                refresh_entries(ui, state);
             }
-            drop(st);
+        }
+    );
+    handler!(
+        on_entry_activated,
+        |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
+            let entries = ui.get_entries();
+            if let Some(row) = entries.row_data(index as usize) {
+                if row.is_dir {
+                    let prefix = row.name.to_string();
+                    state.borrow_mut().search = prefix.clone();
+                    ui.set_search_text(prefix.into());
+                    refresh_entries(ui, state);
+                } else {
+                    ui.set_status_right(format!("{} · {}", row.name, row.size).into());
+                }
+            }
+        }
+    );
+    handler!(
+        on_search_changed,
+        |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, text: SharedString| {
+            state.borrow_mut().search = text.to_string();
             refresh_entries(ui, state);
         }
-    });
-    handler!(on_entry_activated, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, index: i32| {
-        let entries = ui.get_entries();
-        if let Some(row) = entries.row_data(index as usize) {
-            if row.is_dir {
-                let prefix = row.name.to_string();
-                state.borrow_mut().search = prefix.clone();
-                ui.set_search_text(prefix.into());
-                refresh_entries(ui, state);
-            } else {
-                ui.set_status_right(
-                    format!("{} · {}", row.name, row.size).into(),
-                );
-            }
-        }
-    });
-    handler!(on_search_changed, |ui: &MainWindow, state: &SharedState, _c: &Arc<AtomicBool>, text: SharedString| {
-        state.borrow_mut().search = text.to_string();
-        refresh_entries(ui, state);
-    });
+    );
     // OS file drop: backend dispatches cumulative path lists (one
     // winit event per file, no end marker), so debounce 200ms and
     // process the final batch once.
@@ -1038,11 +1276,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let state = Rc::clone(&state);
         let cancel = Arc::clone(&cancel);
         let busy = Arc::clone(&busy);
-        ui.on_compress_start(move |_name, _format, _level, _split, _pw, _pw_text, _pw_confirm| {
-            if let Some(ui) = weak.upgrade() {
-                start_compress(&ui, &state, &busy, &cancel, false);
-            }
-        });
+        ui.on_compress_start(
+            move |_name, _format, _level, _split, _pw, _pw_text, _pw_confirm| {
+                if let Some(ui) = weak.upgrade() {
+                    start_compress(&ui, &state, &busy, &cancel, false);
+                }
+            },
+        );
     }
     {
         let weak = ui.as_weak();
@@ -1083,7 +1323,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ui.on_about_clicked(move || {
             if let Some(ui) = weak.upgrade() {
                 state.borrow_mut().prev_screen = ui.get_screen();
+                refresh_shell_status(&ui);
                 ui.set_screen(SCREEN_ABOUT);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_shell_register_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                shell_register(&ui);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        ui.on_shell_unregister_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                shell_unregister(&ui);
             }
         });
     }
@@ -1154,14 +1411,19 @@ fn selftest() -> Result<(), Box<dyn std::error::Error>> {
 
     use jangmunzip_core::{alz_egg, formats, shell};
     const GZ: &[u8] = &[
-        31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 237, 201, 193, 13, 0, 16, 12, 64, 209, 187, 41, 186,
-        154, 3, 66, 40, 209, 186, 152, 222, 28, 146, 255, 174, 175, 69, 45, 227, 232, 173, 75,
-        242, 220, 35, 186, 137, 165, 158, 61, 153, 135, 198, 113, 28, 199, 113, 28, 199, 113,
-        159, 223, 3, 93, 248, 101, 194, 240, 10, 0, 0,
+        31, 139, 8, 0, 0, 0, 0, 0, 2, 3, 237, 201, 193, 13, 0, 16, 12, 64, 209, 187, 41, 186, 154,
+        3, 66, 40, 209, 186, 152, 222, 28, 146, 255, 174, 175, 69, 45, 227, 232, 173, 75, 242, 220,
+        35, 186, 137, 165, 158, 61, 153, 135, 198, 113, 28, 199, 113, 28, 199, 113, 159, 223, 3,
+        93, 248, 101, 194, 240, 10, 0, 0,
     ];
     let gz_out = dir.join("formats-out.txt");
-    let n = formats::extract_gz(GZ, &gz_out, Some(GZ.len() as u64), &formats::Limits::default())
-        .map_err(|e| e.to_string())?;
+    let n = formats::extract_gz(
+        GZ,
+        &gz_out,
+        Some(GZ.len() as u64),
+        &formats::Limits::default(),
+    )
+    .map_err(|e| e.to_string())?;
     assert_eq!(n, 2800);
     assert!(formats::safe_join(&dir, "../evil.txt").is_err());
     println!("formats gz OK");
@@ -1188,7 +1450,10 @@ fn selftest() -> Result<(), Box<dyn std::error::Error>> {
     // App-connection paths: unified list/smart-extract/create with progress.
     let listing = list_archive(&zip_path).map_err(|e| e.to_string())?;
     assert_eq!(listing.entries.len(), 1);
-    assert_eq!(detect_format(&zip_path), Some(jangmunzip_core::archive_ops::Format::Zip));
+    assert_eq!(
+        detect_format(&zip_path),
+        Some(jangmunzip_core::archive_ops::Format::Zip)
+    );
     let mut seen_progress = false;
     let (dest, files, _) = smart_extract(&zip_path, &mut |p| {
         seen_progress = true;
@@ -1290,7 +1555,10 @@ mod cli_tests {
 
     #[test]
     fn existing_contracts_unchanged() {
-        assert_eq!(parse_cli(&args(&["--selftest"])).unwrap(), CliAction::Selftest);
+        assert_eq!(
+            parse_cli(&args(&["--selftest"])).unwrap(),
+            CliAction::Selftest
+        );
         assert_eq!(
             parse_cli(&args(&["--list", "a.zip"])).unwrap(),
             CliAction::List(PathBuf::from("a.zip"))

@@ -75,8 +75,8 @@ impl Table {
             temp >>= 1;
             shift += 1;
         }
-        let index = 16 + shift * 4
-            + ((dist - 1 - 16) - ((1u32 << shift) - 1) * 4) / (1u32 << shift);
+        let index =
+            16 + shift * 4 + ((dist - 1 - 16) - ((1u32 << shift) - 1) * 4) / (1u32 << shift);
         if index >= MAX_TABLE as u32 {
             None
         } else {
