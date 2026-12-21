@@ -399,9 +399,8 @@ fn lane20_egg_split_volume_order_and_duplicate() {
         .unwrap()
         .extract_all()
         .unwrap();
-    match Archive::parse_egg(&[&v2]) {
-        Ok(arc) => assert_ne!(arc.extract_all().unwrap_or_default(), full),
-        Err(_) => {}
+    if let Ok(arc) = Archive::parse_egg(&[&v2]) {
+        assert_ne!(arc.extract_all().unwrap_or_default(), full)
     }
 }
 
@@ -437,4 +436,62 @@ fn lane20_decode_public_boundaries() {
     let (text, errors) = decode_cp949(&[0x80]);
     assert_eq!(text, "\u{80}");
     assert!(!errors);
+}
+
+#[test]
+fn audit20261221_alz_wide_size_field_rejected_not_panic() {
+    // flags 0x90: rfs=9 exceeds the 8-byte size fields.
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x015A_4C41u32.to_le_bytes()); // ALZ magic
+    data.extend_from_slice(&10i16.to_le_bytes()); // version
+    data.extend_from_slice(&0i16.to_le_bytes()); // header id
+    data.extend_from_slice(&0x015A_4C42u32.to_le_bytes()); // file header
+    data.extend_from_slice(&1i16.to_le_bytes()); // name len
+    data.push(0);
+    data.extend_from_slice(&0u32.to_le_bytes());
+    data.extend_from_slice(&0x90i16.to_le_bytes()); // flags
+    data.extend_from_slice(&[0u8; 64]);
+    assert!(Archive::parse_alz(&data).is_err());
+}
+
+#[test]
+fn fuzz20261221_solid_huge_declared_size_rejected_not_oom() {
+    // Fuzz OOM artifact oom-5252a797...: solid EGG whose entries declare
+    // 275 GB total against a few hundred compressed bytes. Extracting
+    // even the small entry decompresses the whole solid block, so the
+    // declared total must be rejected before allocation.
+    fn entry(data: &mut Vec<u8>, name: &str, uncompressed: i64) {
+        data.extend_from_slice(&0x0A85_90E3u32.to_le_bytes()); // FILE_MAGIC
+        data.extend_from_slice(&0i32.to_le_bytes());
+        data.extend_from_slice(&uncompressed.to_le_bytes());
+        data.extend_from_slice(&0x0A85_91ACu32.to_le_bytes()); // FILENAME_MAGIC
+        data.push(0); // flag: UTF-8, no codepage field
+        data.extend_from_slice(&(name.len() as i16).to_le_bytes());
+        data.extend_from_slice(name.as_bytes());
+        data.extend_from_slice(&0x08E2_8222u32.to_le_bytes()); // END_MAGIC
+    }
+    let mut data = Vec::new();
+    data.extend_from_slice(&0x4147_4745u32.to_le_bytes()); // EGG_MAGIC
+    data.extend_from_slice(&256i16.to_le_bytes()); // version
+    data.extend_from_slice(&1i32.to_le_bytes()); // header id
+    data.extend_from_slice(&0i32.to_le_bytes()); // reserved
+    data.extend_from_slice(&0x24E5_A060u32.to_le_bytes()); // SOLID_MAGIC
+    data.extend_from_slice(&[0u8; 3]);
+    data.extend_from_slice(&0x08E2_8222u32.to_le_bytes()); // END_MAGIC
+    entry(&mut data, "small.txt", 525);
+    entry(&mut data, "huge.txt", 275_012_125_197);
+    data.extend_from_slice(&0x02B5_0C13u32.to_le_bytes()); // BLOCK_MAGIC
+    data.extend_from_slice(&3i16.to_le_bytes()); // method: AZO
+    data.extend_from_slice(&0i32.to_le_bytes()); // block uncompressed (ignored)
+    data.extend_from_slice(&4i32.to_le_bytes()); // compressed size
+    data.extend_from_slice(&0u32.to_le_bytes()); // crc
+    data.extend_from_slice(&[0u8; 4]); // unknown
+    data.extend_from_slice(&[b'1', 0, 0, 0]); // tiny AZO payload
+    let arc = Archive::parse_egg(&[&data]).unwrap();
+    assert!(arc.is_solid);
+    assert_eq!(arc.entries.len(), 2);
+    assert!(matches!(
+        arc.extract(&arc.entries[0]),
+        Err(Error::Invalid(_))
+    ));
 }

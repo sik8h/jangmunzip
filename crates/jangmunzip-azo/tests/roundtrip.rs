@@ -79,7 +79,7 @@ impl Enc {
         for _ in 0..self.underflow {
             self.bits.push(false);
         }
-        while self.bits.len() % 8 != 0 {
+        while !self.bits.len().is_multiple_of(8) {
             self.bits.push(false);
         }
         self.bits
@@ -147,15 +147,15 @@ impl BoolProb {
 
 fn tables() -> ([u32; 128], [u32; 128], [u32; 128], [u32; 128]) {
     let (mut lt, mut dt, mut le, mut de) = ([0; 128], [0; 128], [0; 128], [0; 128]);
-    for i in 0..40 {
-        lt[i] = i as u32 + 2;
+    for (i, v) in lt.iter_mut().enumerate().take(40) {
+        *v = i as u32 + 2;
     }
     for i in 40..128 {
         le[i] = ((i - 40) / 8 + 1) as u32;
         lt[i] = lt[i - 1] + (1 << le[i - 1]);
     }
-    for i in 0..20 {
-        dt[i] = i as u32 + 1;
+    for (i, v) in dt.iter_mut().enumerate().take(20) {
+        *v = i as u32 + 1;
     }
     for i in 20..128 {
         de[i] = ((i - 20) / 4 + 1) as u32;
@@ -203,13 +203,13 @@ struct Mirror {
     hist_pos: Vec<u32>,
 }
 
-fn mtf_get(h: &mut Vec<u32>, index: usize) -> u32 {
+fn mtf_get(h: &mut [u32], index: usize) -> u32 {
     let v = h[index];
     h.copy_within(0..index, 1);
     h[0] = v;
     v
 }
-fn mtf_add(h: &mut Vec<u32>, v: u32) {
+fn mtf_add(h: &mut [u32], v: u32) {
     let n = h.len();
     h.copy_within(0..n - 1, 1);
     h[0] = v;

@@ -82,7 +82,10 @@ fn motw_covers_active_content_extensions() {
         "inner.tar",
         "inner.tgz",
     ] {
-        assert!(is_executable_path(Path::new(name)), "{name} must be stamped");
+        assert!(
+            is_executable_path(Path::new(name)),
+            "{name} must be stamped"
+        );
     }
     for name in ["readme.txt", "photo.png", "data.json", "notes.md", "noext"] {
         assert!(
@@ -111,7 +114,10 @@ fn motw_extension_not_hidden_by_case_or_padding() {
         "문서.hwp.exe",
         "dir/sub/setup.exe",
     ] {
-        assert!(is_executable_path(Path::new(name)), "{name:?} must be stamped");
+        assert!(
+            is_executable_path(Path::new(name)),
+            "{name:?} must be stamped"
+        );
     }
     // A document extension last means it is a document, even with an
     // executable-looking middle component.
@@ -218,14 +224,25 @@ fn ascii_and_filler_padding_blocked() {
     }
     // Single internal spaces / variation selectors away from the dot
     // stay usable (emoji presentation, ordinary spaced names).
-    for ok in ["정상 파일.txt", "하트\u{2764}\u{FE0F}.png", "보고서 최종본.pdf"] {
+    for ok in [
+        "정상 파일.txt",
+        "하트\u{2764}\u{FE0F}.png",
+        "보고서 최종본.pdf",
+    ] {
         assert!(enclosed_path(dest, ok).is_ok(), "{ok:?} must pass");
         assert!(formats::safe_join(dest, ok).is_ok(), "{ok:?} must pass");
     }
     // MoTW stamp check also sees through trailing filler/invisible
     // padding if such a file somehow already exists on disk.
-    for name in ["setup.exe\u{3164}", "setup.exe\u{2800}", "setup.exe\u{FE0F}"] {
-        assert!(is_executable_path(Path::new(name)), "{name:?} must be stamped");
+    for name in [
+        "setup.exe\u{3164}",
+        "setup.exe\u{2800}",
+        "setup.exe\u{FE0F}",
+    ] {
+        assert!(
+            is_executable_path(Path::new(name)),
+            "{name:?} must be stamped"
+        );
     }
 }
 
@@ -246,9 +263,7 @@ fn tar_symlink_then_file_through_link_stays_inside() {
         header.set_size(0);
         header.set_mode(0o777);
         header.set_cksum();
-        builder
-            .append_link(&mut header, "link", &outside)
-            .unwrap();
+        builder.append_link(&mut header, "link", &outside).unwrap();
         let data = b"evil";
         let mut header = tar::Header::new_gnu();
         header.set_size(data.len() as u64);

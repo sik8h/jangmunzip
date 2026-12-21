@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.12.0.schema.json
+PackageIdentifier: Jangmunin.JangmunZip
+PackageVersion: 0.1.2
+InstallerType: portable
+Scope: user
+UpgradeBehavior: install
+MinimumOSVersion: 10.0.17763.0
+Commands:
+- jangmunzip
+FileExtensions:
+- zip
+- 7z
+- alz
+- egg
+- rar
+- tar
+- gz
+- bz2
+- xz
+- zst
+- iso
+Installers:
+- Architecture: x64
+  InstallerUrl: https://github.com/sik8h/jangmunzip/releases/download/v0.1.2/jangmunzip.exe
+  InstallerSha256: 3FCC94E2B937F807EBDC5EEC082F4A80BFC42AC1CE9044784144C042E4E19FA6
+ManifestType: installer
+ManifestVersion: 1.12.0

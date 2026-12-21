@@ -145,6 +145,77 @@ pub struct ExtractPlan {
     pub total_uncompressed: u64,
 }
 
+/// NTFS-style case fold for collision comparison: Unicode uppercase
+/// plus the pairs NTFS folds that lowercase keeps apart.
+fn fold_key(name: &str) -> String {
+    name.chars()
+        .flat_map(|c| c.to_uppercase())
+        .map(|c| match c {
+            '\u{017F}' => 'S',
+            '\u{03C2}' => '\u{03A3}',
+            '\u{00B5}' => '\u{039C}',
+            '\u{212A}' => 'K',
+            other => other,
+        })
+        .collect()
+}
+
+fn is_reserved_stem(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    matches!(
+        stem.trim_end_matches([' ', '.'])
+            .chars()
+            .map(|c| match c {
+                '¹' => '1',
+                '²' => '2',
+                '³' => '3',
+                other => other,
+            })
+            .collect::<String>()
+            .to_uppercase()
+            .as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "CONIN$"
+            | "CONOUT$"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
+fn is_83_alias(component: &str) -> bool {
+    let stem = component.split('.').next().unwrap_or(component);
+    match stem.rsplit_once('~') {
+        Some((head, tail)) => {
+            !head.is_empty()
+                && head.chars().count() <= 6
+                && !tail.is_empty()
+                && tail.chars().all(|c| c.is_ascii_digit())
+        }
+        None => false,
+    }
+}
+
 /// 경로 탈출 검사 (규칙 1).
 pub fn is_unsafe_path(path: &str) -> bool {
     if path.starts_with('/') || path.starts_with('\\') {
@@ -155,7 +226,15 @@ pub fn is_unsafe_path(path: &str) -> bool {
         return true; // 드라이브 문자 (C:\, C:상대 모두)
     }
     path.split(['/', '\\']).any(|c| {
-        c == ".."
+        is_83_alias(c)
+            || c.chars().any(|ch| {
+                matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2065}'
+                    | '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{180B}'..='\u{180D}'
+                    | '\u{FE00}'..='\u{FE0F}' | '\u{E0100}'..='\u{E01EF}'
+                    | '\u{034F}' | '\u{17B4}' | '\u{17B5}' | '\u{FFFC}'
+                    | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}')
+            })
+            || c == ".."
             || c.ends_with('.')
             || c.ends_with(' ')
             || c.chars().any(|ch| {
@@ -256,8 +335,10 @@ pub fn sanitize_folder_name(name: &str) -> String {
         .map(|c| {
             if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
                 || (c as u32) < 0x20
-                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}'
-                    | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}' | '\u{FEFF}' | '\u{00AD}' | '\u{061C}'
+                    | '\u{180E}' | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}'
+                    | '\u{FFA0}')
             {
                 '_'
             } else {
@@ -265,42 +346,50 @@ pub fn sanitize_folder_name(name: &str) -> String {
             }
         })
         .collect();
-    while cleaned.ends_with(['.', ' ']) {
+    while cleaned.ends_with(|c: char| c == '.' || c.is_whitespace()) {
+        cleaned.pop();
+    }
+    // Keep room for a collision suffix within the 255-char limit.
+    while cleaned.chars().count() > 240 {
+        cleaned.pop();
+    }
+    while cleaned.ends_with(|c: char| c == '.' || c.is_whitespace()) {
         cleaned.pop();
     }
     if cleaned.is_empty() {
         return "압축 풀기".to_string();
     }
-    let upper = cleaned.to_uppercase();
-    let reserved = matches!(
-        upper.as_str(),
-        "CON"
-            | "PRN"
-            | "AUX"
-            | "NUL"
-            | "CONIN$"
-            | "CONOUT$"
-            | "COM0"
-            | "COM1"
-            | "COM2"
-            | "COM3"
-            | "COM4"
-            | "COM5"
-            | "COM6"
-            | "COM7"
-            | "COM8"
-            | "COM9"
-            | "LPT0"
-            | "LPT1"
-            | "LPT2"
-            | "LPT3"
-            | "LPT4"
-            | "LPT5"
-            | "LPT6"
-            | "LPT7"
-            | "LPT8"
-            | "LPT9"
-    );
+    let reserved = is_reserved_stem(&cleaned)
+        || is_83_alias(&cleaned)
+        || matches!(
+            cleaned.to_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "CONIN$"
+                | "CONOUT$"
+                | "COM0"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT0"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        );
     if reserved {
         cleaned.push('_');
     }
@@ -311,9 +400,8 @@ pub fn sanitize_folder_name(name: &str) -> String {
 /// 비교는 대소문자 무시(Windows 파일 시스템 규칙).
 pub fn resolve_collision_name(desired: &str, existing_names: &[String]) -> String {
     let taken = |candidate: &str| {
-        existing_names
-            .iter()
-            .any(|e| e.eq_ignore_ascii_case(candidate))
+        let key = fold_key(candidate);
+        existing_names.iter().any(|e| fold_key(e) == key)
     };
     if !taken(desired) {
         return desired.to_string();
@@ -396,7 +484,7 @@ pub fn plan(
         let mut parts = path.split('/');
         let top = parts.next().unwrap_or_default().to_string();
         let has_child = parts.next().is_some();
-        match top_names.iter().position(|t| t.eq_ignore_ascii_case(&top)) {
+        match top_names.iter().position(|t| fold_key(t) == fold_key(&top)) {
             Some(i) => {
                 if has_child || entry.is_dir {
                     top_is_dir[i] = true;
@@ -688,5 +776,21 @@ mod tests {
         }
         assert_eq!(sanitize_folder_name("COM0"), "COM0_");
         assert_eq!(sanitize_folder_name("CONIN$"), "CONIN$_");
+    }
+
+    #[test]
+    fn audit20261221_sanitize_reserved_stem_and_83() {
+        assert_eq!(sanitize_folder_name("CON.txt"), "CON.txt_");
+        assert_eq!(sanitize_folder_name("PROGRA~1"), "PROGRA~1_");
+        assert!(is_unsafe_path("PROGRA~1/evil.exe"));
+        assert!(is_unsafe_path("file\u{200B}.txt"));
+        assert_eq!(
+            resolve_collision_name("änderung", &["Änderung".to_string()]),
+            "änderung (2)"
+        );
+        assert_eq!(
+            resolve_collision_name("k", &["\u{212A}".to_string()]),
+            "k (2)"
+        );
     }
 }

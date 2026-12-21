@@ -421,6 +421,7 @@ export component MainWindow inherits Window {
     callback compress-clicked();
     callback extract-all-clicked();
     callback extract-selected-clicked();
+    callback test-clicked();
     callback entry-toggled(int);
     callback entry-activated(int);
     callback search-changed(string);
@@ -620,6 +621,15 @@ export component MainWindow inherits Window {
                                 label: "선택 풀기";
                                 kind: 2;
                                 clicked => { root.extract-selected-clicked(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Btn {
+                                label: "무결성 검사";
+                                accessible-name: "압축 파일 무결성 검사";
+                                kind: 2;
+                                clicked => { root.test-clicked(); }
                             }
                         }
                         Rectangle { horizontal-stretch: 1; }

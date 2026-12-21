@@ -92,9 +92,19 @@ impl ArchiveInput {
 /// passes. Keep in sync with formats::safe_join.
 fn unicode_space_padding(part: &str) -> bool {
     fn is_blank(c: char) -> bool {
-        matches!(c, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-            | '\u{202F}' | '\u{205F}' | '\u{3000}'
-            | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}')
+        matches!(
+            c,
+            ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{2800}'
+                    | '\u{3164}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{FFA0}'
+        )
     }
     fn is_invisible(c: char) -> bool {
         matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
@@ -234,12 +244,20 @@ pub fn validate_output_name(name: &str) -> Result<()> {
 /// also passes [`validate_component`] (ADS/reserved/trailing tricks).
 pub fn enclosed_path(dest: &std::path::Path, entry_name: &str) -> Result<PathBuf> {
     let normalized = entry_name.replace('\\', "/");
+    if normalized.len() > 4096 {
+        return Err(Error::UnsafePath(entry_name.to_string()));
+    }
     let mut out = dest.to_path_buf();
     let mut any = false;
+    let mut depth = 0usize;
     for part in normalized.split('/') {
         match part {
             "" | "." => continue,
             _ => {
+                depth += 1;
+                if depth > 64 || part.chars().count() > 255 {
+                    return Err(Error::UnsafePath(entry_name.to_string()));
+                }
                 validate_component(part).map_err(|_| Error::UnsafePath(entry_name.to_string()))?;
                 out.push(part);
                 any = true;
@@ -523,7 +541,15 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
     file.seek(SeekFrom::Start(len - tail_len))?;
     let mut tail = vec![0u8; tail_len as usize];
     file.read_exact(&mut tail)?;
-    let eocd = match tail.windows(4).rposition(|w| w == b"PK\x05\x06") {
+    // The real EOCD ends exactly at EOF (22 bytes + comment). A fake
+    // EOCD planted inside the comment must not hide duplicates.
+    let eocd = match tail.windows(4).enumerate().rev().find_map(|(i, w)| {
+        if w != b"PK\x05\x06" || i + 22 > tail.len() {
+            return None;
+        }
+        let comment = u16::from_le_bytes([tail[i + 20], tail[i + 21]]) as usize;
+        (i + 22 + comment == tail.len()).then_some(i)
+    }) {
         Some(i) => i,
         None => return Ok(()),
     };
@@ -562,9 +588,10 @@ pub fn check_zip_duplicates(path: &std::path::Path) -> Result<()> {
             "entry count {total} exceeds limit 100000"
         )));
     }
-    if central_offset
-        .checked_add(central_size)
-        .map_or(true, |end| end > len)
+    if central_size > 256 * 1024 * 1024
+        || central_offset
+            .checked_add(central_size)
+            .is_none_or(|end| end > len)
     {
         return Ok(());
     }

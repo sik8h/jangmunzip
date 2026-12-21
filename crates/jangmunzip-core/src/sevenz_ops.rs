@@ -16,7 +16,12 @@ use crate::{
 use std::collections::HashSet;
 
 fn sevenz_err(e: sevenz_rust2::Error) -> Error {
-    Error::SevenZ(e.to_string())
+    match e {
+        // Header-encrypted archive opened without a password.
+        sevenz_rust2::Error::PasswordRequired => Error::PasswordRequired,
+        sevenz_rust2::Error::MaybeBadPassword(_) => Error::WrongPassword,
+        other => Error::SevenZ(other.to_string()),
+    }
 }
 
 /// Create a 7Z archive at `output` containing `inputs`.

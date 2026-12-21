@@ -143,6 +143,76 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "xz",
     "zst",
     "tgz",
+    "lzh",
+    "ace",
+    "arj",
+    // Macro-free Office / document / web active content: Protected
+    // View and browser warnings key off the same stamp.
+    "docx",
+    "xlsx",
+    "pptx",
+    "dotx",
+    "xltx",
+    "potx",
+    "rtf",
+    "pdf",
+    "htm",
+    "html",
+    "svg",
+    "xml",
+    "xsl",
+    "odt",
+    "ods",
+    "odp",
+    // Attachment Manager high-risk / installer / config types.
+    "mst",
+    "msu",
+    "ppkg",
+    "appinstaller",
+    "eappx",
+    "emsix",
+    "sys",
+    "ocx",
+    "ax",
+    "app",
+    "bas",
+    "cdxml",
+    "ps1xml",
+    "ps2xml",
+    "pssc",
+    "msh",
+    "msh1",
+    "msh2",
+    "cer",
+    "crt",
+    "der",
+    "rdp",
+    "themepack",
+    "deskthemepack",
+    "searchconnector-ms",
+    "wim",
+    "esd",
+    "dmg",
+    "air",
+    "xap",
+    "deploy",
+    "prf",
+    "mdb",
+    "mda",
+    "mdt",
+    "mdw",
+    "mdz",
+    "mad",
+    "maf",
+    "mag",
+    "mam",
+    "maq",
+    "mar",
+    "mas",
+    "mat",
+    "mau",
+    "mav",
+    "maw",
 ];
 
 /// True if `path` names a file type that should inherit the archive's
@@ -175,19 +245,22 @@ pub fn is_executable_path(path: &Path) -> bool {
 /// Returns `None` for anything malformed; oversized input is rejected
 /// so a hostile stream cannot make us copy arbitrary content.
 pub fn parse_zone_id(stream: &[u8]) -> Option<u32> {
-    if stream.len() > 4096 {
+    if stream.len() > 65_536 {
         return None;
     }
     // Streams are normally plain ASCII, occasionally UTF-16LE with BOM
     // when written by other tools.
     let text: String = if stream.starts_with(&[0xFF, 0xFE]) {
         let units: Vec<u16> = stream[2..]
-            .chunks_exact(2)
+            .as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_le_bytes([c[0], c[1]]))
             .collect();
         String::from_utf16(&units).ok()?
     } else {
-        String::from_utf8_lossy(stream).into_owned()
+        String::from_utf8_lossy(stream.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(stream))
+            .into_owned()
     };
     let mut in_zone_transfer = false;
     for line in text.lines() {
@@ -201,8 +274,13 @@ pub fn parse_zone_id(stream: &[u8]) -> Option<u32> {
         }
         if let Some((key, value)) = line.split_once('=') {
             if key.trim().eq_ignore_ascii_case("ZoneId") {
-                let zone: u32 = value.trim().parse().ok()?;
-                return (zone <= 4).then_some(zone);
+                // A malformed first ZoneId must not hide a later
+                // valid one; keep scanning.
+                if let Ok(zone) = value.trim().parse::<u32>() {
+                    if zone <= 4 {
+                        return Some(zone);
+                    }
+                }
             }
         }
     }
@@ -231,7 +309,11 @@ pub fn archive_zone_id(archive: &Path) -> Option<u32> {
 fn read_zone_stream(archive: &Path) -> Option<Vec<u8>> {
     // The ADS path syntax works through the standard file APIs.
     // A missing stream surfaces as NotFound, which is the common case.
-    std::fs::read(format!("{}:Zone.Identifier", archive.display())).ok()
+    use std::io::Read;
+    let file = std::fs::File::open(format!("{}:Zone.Identifier", archive.display())).ok()?;
+    let mut buf = Vec::new();
+    file.take(65_537).read_to_end(&mut buf).ok()?;
+    Some(buf)
 }
 
 #[cfg(not(windows))]
@@ -304,7 +386,7 @@ mod tests {
         assert_eq!(parse_zone_id(b"ZoneId=3\r\n"), None); // no section
         assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=9\r\n"), None);
         assert_eq!(parse_zone_id(b"[ZoneTransfer]\r\nZoneId=abc\r\n"), None);
-        assert_eq!(parse_zone_id(&vec![b'x'; 4097]), None);
+        assert_eq!(parse_zone_id(&vec![b'x'; 65_537]), None);
     }
 
     #[test]

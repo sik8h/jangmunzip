@@ -5,7 +5,7 @@
 use jangmunzip_core::archive_ops::*;
 use jangmunzip_core::{ArchiveInput, Error};
 use sha2::{Digest, Sha256};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
     let dir =
@@ -36,7 +36,7 @@ fn payload(seed: u8, len: usize) -> Vec<u8> {
     out
 }
 
-fn make_inputs(dir: &PathBuf) -> (Vec<ArchiveInput>, Vec<u8>, Vec<u8>) {
+fn make_inputs(dir: &Path) -> (Vec<ArchiveInput>, Vec<u8>, Vec<u8>) {
     let doc = "안녕하세요, 장문집입니다.\n".repeat(200).into_bytes();
     let bin = payload(7, 60_000);
     let src_doc = dir.join("문서.txt");
@@ -50,7 +50,7 @@ fn make_inputs(dir: &PathBuf) -> (Vec<ArchiveInput>, Vec<u8>, Vec<u8>) {
     (inputs, doc, bin)
 }
 
-fn assert_extracted(dest: &PathBuf, doc: &[u8], bin: &[u8]) {
+fn assert_extracted(dest: &Path, doc: &[u8], bin: &[u8]) {
     assert_eq!(
         sha256(&std::fs::read(dest.join("자료/문서.txt")).unwrap()),
         sha256(doc)
@@ -454,4 +454,88 @@ fn sevenz_incompressible_copy_roundtrip() {
         sha256(&std::fs::read(dest.join("난수.bin")).unwrap()),
         sha256(&data)
     );
+}
+
+/// 헤더 암호화(파일명 은닉) 7Z: 비밀번호 없이는 목록 자체를 못 읽고,
+/// 올바른 비밀번호로 목록·검증·해제·스마트 해제가 모두 돼야 한다.
+#[test]
+fn header_encrypted_sevenz_password_flow() {
+    let dir = tmp("pw-7z-header");
+    let (inputs, doc, bin) = make_inputs(&dir);
+    let out = dir.join("은닉.7z");
+    {
+        let mut writer = sevenz_rust2::ArchiveWriter::create(&out).unwrap();
+        writer.set_encrypt_header(true);
+        for input in &inputs {
+            writer.set_content_methods(vec![
+                sevenz_rust2::encoder_options::Lzma2Options::from_level(3).into(),
+                sevenz_rust2::encoder_options::AesEncoderOptions::new(sevenz_rust2::Password::new(
+                    "비밀번호-1234!",
+                ))
+                .into(),
+            ]);
+            let entry = sevenz_rust2::ArchiveEntry::from_path(&input.source, input.name.clone());
+            let src = std::fs::File::open(&input.source).unwrap();
+            writer.push_archive_entry(entry, Some(src)).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    // 파일명이 평문으로 새지 않는다.
+    let raw = std::fs::read(&out).unwrap();
+    assert!(
+        !raw.windows(6).any(|w| w == "문서".as_bytes()),
+        "header encryption must hide entry names"
+    );
+
+    // 비밀번호 없음: 목록·해제 모두 PasswordRequired, 쓰기 없음.
+    let err = list_archive(&out).unwrap_err();
+    assert!(matches!(err, Error::PasswordRequired), "{err:?}");
+    let dest = dir.join("none");
+    let err = extract_archive(&out, &dest, None, &mut |_| true).unwrap_err();
+    assert!(matches!(err, Error::PasswordRequired), "{err:?}");
+    assert!(!dest.join("자료/문서.txt").exists());
+    let err = smart_extract(&out, &mut |_| true).unwrap_err();
+    assert!(matches!(err, Error::PasswordRequired), "{err:?}");
+
+    // 틀린 비밀번호: 목록·검증·해제 모두 거부.
+    assert!(list_archive_with_password(&out, Some("틀린비밀번호")).is_err());
+    assert!(verify_password(&out, "틀린비밀번호").is_err());
+    let dest = dir.join("wrong");
+    assert!(
+        extract_archive_with_password(&out, &dest, None, Some("틀린비밀번호"), &mut |_| true)
+            .is_err()
+    );
+    assert!(!dest.join("자료/문서.txt").exists());
+
+    // 올바른 비밀번호: 목록·검증·해제·스마트 해제.
+    let listing = list_archive_with_password(&out, Some("비밀번호-1234!")).unwrap();
+    assert!(listing.encrypted, "listing must flag encryption");
+    assert_eq!(listing.entries.len(), 2);
+    assert!(verify_password(&out, "비밀번호-1234!").unwrap());
+    let dest = dir.join("ok");
+    let files =
+        extract_archive_with_password(&out, &dest, None, Some("비밀번호-1234!"), &mut |_| true)
+            .unwrap();
+    assert_eq!(files.len(), 2);
+    assert_extracted(&dest, &doc, &bin);
+    let (smart_dest, smart_files, _) =
+        smart_extract_with_password(&out, Some("비밀번호-1234!"), &mut |_| true).unwrap();
+    assert_eq!(smart_files.len(), 2);
+    assert_extracted(&smart_dest, &doc, &bin);
+
+    // NFD(분해형, macOS 입력)로 넣어도 NFC로 합쳐 시도한다.
+    let nfd =
+        "\u{1107}\u{1175}\u{1106}\u{1175}\u{11af}\u{1107}\u{1165}\u{11ab}\u{1112}\u{1169}-1234!";
+    assert_eq!(
+        list_archive_with_password(&out, Some(nfd))
+            .unwrap()
+            .entries
+            .len(),
+        2
+    );
+    assert!(verify_password(&out, nfd).unwrap());
+    let dest = dir.join("nfd");
+    let files = extract_archive_with_password(&out, &dest, None, Some(nfd), &mut |_| true).unwrap();
+    assert_eq!(files.len(), 2);
+    assert_extracted(&dest, &doc, &bin);
 }

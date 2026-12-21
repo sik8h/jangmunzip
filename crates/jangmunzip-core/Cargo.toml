@@ -30,5 +30,7 @@ jangmunzip-shell = { path = "../jangmunzip-shell" }
 
 [dev-dependencies]
 sha2 = "0.11"
+# 헤더 암호화(파일명 은닉) 7Z 픽스처 생성용. 본 의존성과 동일 크레이트.
+sevenz-rust2 = { version = "0.28", default-features = false, features = ["compress", "util", "aes256"] }
 
 tar = "0.4"

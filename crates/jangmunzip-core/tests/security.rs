@@ -4,7 +4,7 @@
 
 use jangmunzip_core::archive_ops::*;
 use jangmunzip_core::{enclosed_path, ArchiveInput};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
     let dir =
@@ -44,7 +44,7 @@ fn base64_decode(text: &str) -> Vec<u8> {
 }
 
 /// Make a ZIP with the given (entry name, contents) pairs.
-fn make_zip(dir: &PathBuf, file: &str, entries: &[(&str, &[u8])]) -> PathBuf {
+fn make_zip(dir: &Path, file: &str, entries: &[(&str, &[u8])]) -> PathBuf {
     let mut inputs = Vec::new();
     for (i, (name, data)) in entries.iter().enumerate() {
         let src = dir.join(format!("src-{i}.bin"));
@@ -582,5 +582,50 @@ fn lane2_create_new_refuses_symlink_parent() {
     std::os::unix::fs::symlink(dir.join("real"), dir.join("link")).unwrap();
     assert!(jangmunzip_core::create_new_file(&dir.join("link/evil.txt")).is_err());
     assert!(!dir.join("real/evil.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn audit20261221_deep_and_long_paths_blocked() {
+    let dest = Path::new("/tmp/dest");
+    let deep = vec!["a"; 65].join("/");
+    assert!(enclosed_path(dest, &deep).is_err());
+    assert!(enclosed_path(dest, &"a".repeat(256)).is_err());
+    assert!(enclosed_path(dest, "a/b/c.txt").is_ok());
+}
+
+#[test]
+fn audit20261221_fake_eocd_in_comment_does_not_hide_duplicates() {
+    // Duplicate a.txt entries; append a fake EOCD (0 entries) inside
+    // the real EOCD comment. The scanner must use the real EOCD.
+    let dir = tmp("fake-eocd");
+    let archive = dir.join("dup.zip");
+    {
+        let file = std::fs::File::create(&archive).unwrap();
+        let mut w = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+        use std::io::Write as _;
+        w.start_file("a.txt", opts).unwrap();
+        w.write_all(b"one").unwrap();
+        w.start_file("b.txt", opts).unwrap();
+        w.write_all(b"two").unwrap();
+        w.finish().unwrap();
+    }
+    let mut bytes = std::fs::read(&archive).unwrap();
+    // Rename b.txt -> a.txt in local + central headers (same length).
+    for i in 0..bytes.len() - 5 {
+        if &bytes[i..i + 5] == b"b.txt" {
+            bytes[i] = b'a';
+        }
+    }
+    // Patch real EOCD comment to contain a fake EOCD record.
+    let eocd = bytes.windows(4).rposition(|w| w == b"PK\x05\x06").unwrap();
+    let mut fake = b"PK\x05\x06".to_vec();
+    fake.extend_from_slice(&[0u8; 18]);
+    fake.extend_from_slice(b"PADPAD");
+    bytes[eocd + 20..eocd + 22].copy_from_slice(&(fake.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&fake);
+    std::fs::write(&archive, &bytes).unwrap();
+    assert!(jangmunzip_core::check_zip_duplicates(&archive).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }

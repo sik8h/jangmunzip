@@ -4,7 +4,14 @@
 형식은 [Keep a Changelog](https://keepachangelog.com/ko/1.1.0/)를 따르고,
 버전 번호는 [유의적 버전](https://semver.org/lang/ko/)을 따릅니다.
 
-## [미출시]
+## [0.1.3] - 2026-12-21
+
+### 추가
+
+- 7Z 헤더 암호화(파일명 은닉) 해제 지원: 비밀번호 입력 후
+  목록·선택 풀기·알아서 풀기 가능 (헤더 암호화로 압축하기는 미지원)
+- 압축 파일 무결성 검사: 목록 화면 "무결성 검사" 버튼과
+  명령줄 `--test <archive>` (전 항목 실제 디코딩 검증, 임시 폴더 사용 후 삭제)
 
 ## [0.1.2] - 2026-12-20
 
@@ -143,7 +150,7 @@
 - EGG 파일명의 GBK(936)·Big5(950) 코드페이지 미지원
 - 분할 압축 볼륨은 최대 999개까지 생성 가능
 
-[미출시]: https://github.com/sik8h/jangmunzip/compare/v0.1.2...HEAD
+[0.1.3]: https://github.com/sik8h/jangmunzip/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/sik8h/jangmunzip/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/sik8h/jangmunzip/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/sik8h/jangmunzip/releases/tag/v0.1.0

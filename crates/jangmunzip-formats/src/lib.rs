@@ -68,10 +68,10 @@ impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         // LimitedWriter가 심은 폭탄 신호를 되살린다.
-        if e.kind() == io::ErrorKind::InvalidData {
-            if let Some(msg) = e.to_string().strip_prefix("bomb:") {
-                return Error::Bomb(msg.trim().to_string());
-            }
+        if e.kind() == io::ErrorKind::InvalidData
+            && let Some(msg) = e.to_string().strip_prefix("bomb:")
+        {
+            return Error::Bomb(msg.trim().to_string());
         }
         Error::Io(e)
     }
@@ -111,8 +111,9 @@ pub enum EntryDisposition {
     Skip,
 }
 
-/// 항목별 선택 콜백. `Skip` 항목은 선언 크기·중복·경로 검사를 받지
-/// 않고 디스크에 쓰이지 않는다(항목 수 상한은 전체에 적용).
+/// 항목별 선택 콜백. `Skip` 항목은 중복·경로 검사를 받지 않고
+/// 디스크에 쓰이지 않는다(항목 수 상한은 전체에 적용). 다만 순차
+/// 포맷에서 건너뛰며 디코딩하는 바이트는 폭탄 가드에 계수한다.
 pub type EntrySelector<'a> = &'a mut dyn FnMut(&EntryMeta<'_>) -> Result<EntryDisposition>;
 
 fn disposition(
@@ -166,9 +167,19 @@ pub struct ExtractReport {
 /// passes. Keep in sync with core validate_component.
 fn unicode_space_padding(part: &str) -> bool {
     fn is_blank(c: char) -> bool {
-        matches!(c, ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'..='\u{200A}'
-            | '\u{202F}' | '\u{205F}' | '\u{3000}'
-            | '\u{2800}' | '\u{3164}' | '\u{115F}' | '\u{1160}' | '\u{FFA0}')
+        matches!(
+            c,
+            ' ' | '\u{00A0}' | '\u{1680}' | '\u{2000}'
+                ..='\u{200A}'
+                    | '\u{202F}'
+                    | '\u{205F}'
+                    | '\u{3000}'
+                    | '\u{2800}'
+                    | '\u{3164}'
+                    | '\u{115F}'
+                    | '\u{1160}'
+                    | '\u{FFA0}'
+        )
     }
     fn is_invisible(c: char) -> bool {
         matches!(c, '\u{FE00}'..='\u{FE0F}' | '\u{034F}' | '\u{17B4}' | '\u{17B5}'
@@ -209,6 +220,9 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
         return Err(Error::UnsafePath(name.to_string()));
     }
     let normalized = name.replace('\\', "/");
+    if normalized.len() > 4096 {
+        return Err(Error::UnsafePath(name.to_string()));
+    }
     let mut out = dest.to_path_buf();
     let mut pushed = 0usize;
     for part in normalized.split('/') {
@@ -278,6 +292,20 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
         ) {
             return Err(Error::UnsafePath(name.to_string()));
         }
+        // 8.3 short-name alias (PROGRA~1): can resolve into an
+        // existing long-named folder on Windows (core parity).
+        if let Some((head, tail)) = stem.rsplit_once('~') {
+            if !head.is_empty()
+                && head.chars().count() <= 6
+                && !tail.is_empty()
+                && tail.chars().all(|c| c.is_ascii_digit())
+            {
+                return Err(Error::UnsafePath(name.to_string()));
+            }
+        }
+        if pushed >= 64 || part.chars().count() > 255 {
+            return Err(Error::UnsafePath(name.to_string()));
+        }
         out.push(part);
         pushed += 1;
     }
@@ -296,8 +324,38 @@ pub fn safe_join(dest: &Path, name: &str) -> Result<PathBuf> {
 
 /// 중복 항목 검사용 정규 키: 표기 차이(./, //, 끝 슬래시, 대소문자)
 /// 뒤에 숨은 동일 이름 중복을 같은 키로 만든다.
+fn compose_hangul(s: &str) -> String {
+    // NFD jamo -> NFC syllables, so NFD/NFC twins collide in
+    // duplicate detection (core canonical_entry_key parity).
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let l = c as u32;
+        if (0x1100..0x1100 + 19).contains(&l) {
+            if let Some(&v) = chars.peek() {
+                let vv = v as u32;
+                if (0x1161..0x1161 + 21).contains(&vv) {
+                    chars.next();
+                    let mut syllable = 0xAC00 + ((l - 0x1100) * 21 + (vv - 0x1161)) * 28;
+                    if let Some(&t) = chars.peek() {
+                        let tt = t as u32;
+                        if (0x11A8..0x11A8 + 27).contains(&tt) {
+                            chars.next();
+                            syllable += tt - 0x11A7;
+                        }
+                    }
+                    out.push(char::from_u32(syllable).unwrap_or(c));
+                    continue;
+                }
+            }
+        }
+        out.push(c);
+    }
+    out
+}
+
 fn canonical_key(name: &str) -> String {
-    let normalized = name.replace('\\', "/");
+    let normalized = compose_hangul(&name.replace('\\', "/"));
     let lowered = normalized
         .split('/')
         .filter(|p| !p.is_empty() && *p != ".")
@@ -327,14 +385,15 @@ pub fn check_declared(
             limits.max_total_bytes
         )));
     }
-    if let Some(comp) = compressed_size {
-        if declared_total > 1024 * 1024 && declared_total > comp.saturating_mul(limits.max_ratio) {
-            return Err(Error::Bomb(format!(
-                "ratio {}x exceeds limit {}x (compressed {comp}, declared {declared_total})",
-                declared_total / comp.max(1),
-                limits.max_ratio
-            )));
-        }
+    if let Some(comp) = compressed_size
+        && declared_total > 1024 * 1024
+        && declared_total > comp.saturating_mul(limits.max_ratio)
+    {
+        return Err(Error::Bomb(format!(
+            "ratio {}x exceeds limit {}x (compressed {comp}, declared {declared_total})",
+            declared_total / comp.max(1),
+            limits.max_ratio
+        )));
     }
     Ok(())
 }
@@ -369,13 +428,14 @@ fn check_write(
             limits.max_total_bytes
         )));
     }
-    if let Some(comp) = compressed_size {
-        if total > 1024 * 1024 && total > comp.saturating_mul(limits.max_ratio) {
-            return Err(bomb_io(format!(
-                "ratio exceeds limit {}x (compressed {comp}, written {total})",
-                limits.max_ratio
-            )));
-        }
+    if let Some(comp) = compressed_size
+        && total > 1024 * 1024
+        && total > comp.saturating_mul(limits.max_ratio)
+    {
+        return Err(bomb_io(format!(
+            "ratio exceeds limit {}x (compressed {comp}, written {total})",
+            limits.max_ratio
+        )));
     }
     Ok(())
 }
@@ -392,8 +452,8 @@ impl LimitedWriter {
     }
 }
 
-/// 선택하지 않은 RAR 항목을 버리면서 읽는 sink. 솔리드 RAR은 앞
-/// 항목을 풀어야 뒤 항목에 닿으므로 디코딩 자체는 피할 수 없다.
+/// 선택하지 않은 항목을 버리면서 읽는 sink. 솔리드 RAR·순차 TAR는
+/// 앞 항목을 풀어야 뒤 항목에 닿으므로 디코딩 자체는 피할 수 없다.
 /// 버린 바이트도 쓴 바이트와 같은 상한(항목·전체·비율)으로 세어
 /// 디코딩 CPU 폭탄을 끊는다. 디스크에는 아무것도 쓰지 않는다.
 struct CountingSink {
@@ -448,10 +508,10 @@ fn ensure_dest(dest: &Path) -> Result<()> {
             Ok(())
         }
         Err(_) => {
-            if let Some(parent) = dest.parent() {
-                if !parent.as_os_str().is_empty() {
-                    ensure_dest(parent)?;
-                }
+            if let Some(parent) = dest.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                ensure_dest(parent)?;
             }
             match std::fs::create_dir(dest) {
                 Ok(()) => Ok(()),
@@ -550,6 +610,36 @@ fn copy_limited<R: Read>(
     }
 }
 
+/// 건너뛰는 항목 데이터를 버리면서 읽되, 선언 크기를 먼저 검사하고
+/// 실제 읽은 바이트를 쓴 바이트와 같은 누적 가드(`total`)에 계수한다.
+/// 선언이 거짓이어도 실제 바이트 계수가 상한에서 끊는다.
+fn drain_counted<R: Read>(
+    reader: &mut R,
+    declared: u64,
+    total: &Rc<Cell<u64>>,
+    limits: &Limits,
+    compressed_size: Option<u64>,
+) -> Result<u64> {
+    if declared > limits.max_entry_bytes {
+        return Err(Error::Bomb(format!(
+            "skipped entry declared {declared} > limit {}",
+            limits.max_entry_bytes
+        )));
+    }
+    check_declared(
+        compressed_size,
+        total.get().saturating_add(declared),
+        limits,
+    )?;
+    let mut sink = CountingSink {
+        total: Rc::clone(total),
+        entry_written: 0,
+        limits: *limits,
+        compressed_size,
+    };
+    io::copy(reader, &mut sink).map_err(Error::from)
+}
+
 // ---------- TAR 계열 ----------
 
 /// Caps the *decompressed* TAR stream bytes read. Listing a tar.gz
@@ -612,10 +702,11 @@ pub fn extract_tar<R: Read>(
     extract_tar_with_selector(reader, dest, compressed_size, limits, None)
 }
 
-/// TAR 선택 해제. `Skip` 항목은 디스크에 쓰지 않고 스트림만
-/// 건너뛴다. TAR는 순차 포맷이라 앞 항목 데이터를 읽어 넘기는
-/// 것 자체는 피할 수 없으며, 그 총량은 스트림 상한
-/// (`max_total_bytes` + 항목별 헤더 여유)으로 끊는다.
+/// TAR 선택 해제. `Skip` 항목과 링크·장치 항목은 디스크에 쓰지
+/// 않고 스트림만 건너뛴다. TAR는 순차 포맷이라 앞 항목 데이터를
+/// 읽어 넘기는 것 자체는 피할 수 없으므로, 건너뛴 바이트도 쓴
+/// 바이트와 같은 항목·전체·비율 가드에 계수하고, 스트림 상한
+/// (`max_total_bytes` + 항목별 헤더 여유)도 함께 적용한다.
 pub fn extract_tar_with_selector<R: Read>(
     reader: R,
     dest: &Path,
@@ -652,7 +743,9 @@ fn extract_tar_inner<R: Read>(
     created_dirs: &mut Vec<PathBuf>,
 ) -> Result<ExtractReport> {
     let mut archive = tar::Archive::new(StreamCapReader::new(reader, limits));
+    // 가드 계수(쓴 바이트 + 건너뛴 바이트)와 보고서용 쓴 바이트를 분리한다.
     let total = Rc::new(Cell::new(0u64));
+    let mut written_total = 0u64;
     let mut report = ExtractReport::default();
     let mut seen_files: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut seen_dirs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -672,6 +765,8 @@ fn extract_tar_inner<R: Read>(
         if kind.is_dir() {
             let disp = disposition(selector, &name, 0, true)?;
             if disp == EntryDisposition::Skip {
+                let declared = entry.header().size().unwrap_or(0);
+                drain_counted(&mut entry, declared, &total, limits, compressed_size)?;
                 report.skipped += 1;
                 continue;
             }
@@ -699,6 +794,9 @@ fn extract_tar_inner<R: Read>(
                     created_dirs.push(target.clone());
                 }
             }
+            // 폴더 항목에 실린 데이터(비정상)는 쓰지 않되 가드에 계수한다.
+            let declared = entry.header().size().unwrap_or(0);
+            drain_counted(&mut entry, declared, &total, limits, compressed_size)?;
             report.entries.push(ExtractedEntry {
                 path: default_target
                     .strip_prefix(dest)
@@ -711,15 +809,19 @@ fn extract_tar_inner<R: Read>(
             continue;
         }
         if !kind.is_file() {
-            // 심볼릭/하드 링크, 장치, FIFO 등은 만들지 않는다.
+            // 심볼릭/하드 링크, 장치, FIFO 등은 만들지 않는다. 실린
+            // 데이터는 건너뛰며 가드에 계수한다(비율 가드 우회 차단).
+            let declared = entry.header().size().unwrap_or(0);
+            drain_counted(&mut entry, declared, &total, limits, compressed_size)?;
             report.skipped += 1;
             continue;
         }
         let declared = entry.header().size().unwrap_or(0);
         let disp = disposition(selector, &name, declared, false)?;
         if disp == EntryDisposition::Skip {
-            // 데이터는 다음 항목으로 넘어갈 때 스트림 상한 안에서
-            // 읽어 버려진다. 디스크에는 쓰지 않는다.
+            // 디스크에는 쓰지 않되, 디코딩 바이트는 쓴 바이트와 같은
+            // 항목·전체·비율 가드에 계수한다.
+            drain_counted(&mut entry, declared, &total, limits, compressed_size)?;
             report.skipped += 1;
             continue;
         }
@@ -756,6 +858,7 @@ fn extract_tar_inner<R: Read>(
             compressed_size,
             Some(created_files),
         )?;
+        written_total = written_total.saturating_add(size);
         report.entries.push(ExtractedEntry {
             path: default_target
                 .strip_prefix(dest)
@@ -766,7 +869,7 @@ fn extract_tar_inner<R: Read>(
             is_dir: false,
         });
     }
-    report.total_bytes = total.get();
+    report.total_bytes = written_total;
     Ok(report)
 }
 
@@ -837,7 +940,7 @@ pub fn extract_tar_xz_with_selector<R: Read>(
     selector: Option<EntrySelector<'_>>,
 ) -> Result<ExtractReport> {
     extract_tar_with_selector(
-        lzma_rust2::XzReader::new(reader, true),
+        lzma_rust2::XzReader::new_mem_limit(reader, true, 512 * 1024),
         dest,
         compressed_size,
         limits,
@@ -874,10 +977,10 @@ fn extract_single<R: Read>(
     compressed_size: Option<u64>,
     limits: &Limits,
 ) -> Result<u64> {
-    if let Some(parent) = out_path.parent() {
-        if !parent.as_os_str().is_empty() {
-            ensure_dest(parent)?;
-        }
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        ensure_dest(parent)?;
     }
     let total = Rc::new(Cell::new(0u64));
     copy_limited(&mut reader, out_path, &total, limits, compressed_size, None)
@@ -918,7 +1021,7 @@ pub fn extract_xz<R: Read>(
     limits: &Limits,
 ) -> Result<u64> {
     extract_single(
-        lzma_rust2::XzReader::new(reader, true),
+        lzma_rust2::XzReader::new_mem_limit(reader, true, 512 * 1024),
         out_path,
         compressed_size,
         limits,
@@ -1097,7 +1200,12 @@ pub fn extract_rar_with_selector(
                 size: 0,
                 is_dir: true,
             });
-            return Ok(Box::new(io::sink()) as Box<dyn Write>);
+            return Ok(Box::new(CountingSink {
+                total: Rc::clone(&total_cb),
+                entry_written: 0,
+                limits: limits_copy,
+                compressed_size,
+            }) as Box<dyn Write>);
         }
         let file = create_new_file(&target).map_err(|e| {
             rars::Error::from(io::Error::new(io::ErrorKind::InvalidInput, e.to_string()))
@@ -1382,7 +1490,10 @@ pub fn list_tar_bz2<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEnt
     list_tar(bzip2::read::BzDecoder::new(reader), limits)
 }
 pub fn list_tar_xz<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
-    list_tar(lzma_rust2::XzReader::new(reader, true), limits)
+    list_tar(
+        lzma_rust2::XzReader::new_mem_limit(reader, true, 512 * 1024),
+        limits,
+    )
 }
 pub fn list_tar_zst<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
     let decoder = ruzstd::decoding::StreamingDecoder::new(reader)

@@ -1,5 +1,5 @@
 use jangmunzip_core::archive_ops::*;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 fn tmp(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
@@ -11,7 +11,7 @@ fn tmp(name: &str) -> PathBuf {
     dir
 }
 
-fn make_folder(dir: &PathBuf) -> PathBuf {
+fn make_folder(dir: &Path) -> PathBuf {
     let folder = dir.join("자료폴더");
     std::fs::create_dir_all(folder.join("하위")).unwrap();
     std::fs::write(folder.join("문서.txt"), "안녕하세요".repeat(100)).unwrap();

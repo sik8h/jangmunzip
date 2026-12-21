@@ -137,6 +137,14 @@ pub fn decompress_limited(input: &[u8], max_output: usize) -> Result<(Vec<u8>, u
         if uncomp > max_output.saturating_sub(out.len()) {
             return Err(Error::OutputTooLarge);
         }
+        // The decode buffer below is sized from the claimed block size
+        // before any byte is validated, so a tiny corrupt block claiming
+        // gigabytes would force that allocation (fuzz OOM 2026-12-21).
+        // Cap claimed expansion at 1000x the compressed block, with a
+        // 1 MiB floor so small highly-compressible blocks still pass.
+        if uncomp > 1024 * 1024 && uncomp > comp.saturating_mul(1000) {
+            return Err(Error::OutputTooLarge);
+        }
         let block = &input[pos..pos + comp];
         pos += comp;
 
@@ -251,6 +259,22 @@ mod tests {
         let s = stored_stream(0, b"0123456789");
         assert_eq!(decompress_limited(&s, 5), Err(Error::OutputTooLarge));
         assert!(decompress_limited(&s, 10).is_ok());
+    }
+
+    #[test]
+    fn claimed_block_expansion_capped_before_allocation() {
+        // Fuzz OOM 2026-12-21: a block claiming 256 MiB from 1 compressed
+        // byte must be rejected from the header, not after resizing the
+        // output buffer to the claimed size.
+        let mut s = vec![b'1', 0];
+        s.extend_from_slice(&(256u32 * 1024 * 1024).to_be_bytes());
+        s.extend_from_slice(&1u32.to_be_bytes());
+        s.extend_from_slice(&0u32.to_be_bytes());
+        s.push(0);
+        assert_eq!(
+            decompress_limited(&s, usize::MAX),
+            Err(Error::OutputTooLarge)
+        );
     }
 
     #[test]

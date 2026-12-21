@@ -7,6 +7,8 @@ formats commonly received in Korea.
 
 > **v0.1.2 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) — `jangmunzip.exe`, about 8.2 MiB, single portable file. winget registration in progress.
 
+![JangmunZip main window](docs/screenshots/main.png)
+
 ## Principles
 
 - No ads, no account, no tracking, no network calls
@@ -19,7 +21,7 @@ formats commonly received in Korea.
 | Format | Create | Extract | Notes |
 |---|---|---|---|
 | ZIP | Yes | Yes | Fast / normal / maximum, AES-128/192/256 encrypted extraction |
-| 7Z | Yes | Yes | LZMA2, fast / normal / maximum |
+| 7Z | Yes | Yes | LZMA2, fast / normal / maximum, header-encrypted (filename-hidden) extraction |
 | ALZ | - | Yes | Extract only |
 | EGG | - | Yes | store/deflate/bzip2/LZMA/AZO, split and solid archives, ZipCrypto/AES/LEA encryption |
 | RAR | - | Yes | Extract only |
@@ -30,16 +32,23 @@ Creating ALZ, EGG, or RAR archives is intentionally not supported.
 
 ## Features
 
+![Compression settings](docs/screenshots/compress.png)
+![Archive contents preview](docs/screenshots/preview.png)
+
 - Automatic recovery of broken Korean filenames (CP949 / UTF-8 / macOS decomposed Hangul)
-- Encrypted ZIP extraction: AES-128/192/256 supported (creating password-protected ZIP archives is not supported)
+- Split archives: ZIP and 7Z in 100 MB / 1 GB parts, volumes reassembled automatically from `.001`
+- Password-protected creation: 7Z AES-256 (with password confirmation; creating password-protected ZIP archives and header-encrypted 7Z archives is not supported)
+- Encrypted extraction: ZIP AES-128/192/256 and header-encrypted 7Z (filenames hidden) supported — enter the password to list, selectively extract, or extract smartly
 - Drag and drop, context menu "Compress / Extract smartly", preview and selective extraction
-- Path-traversal blocking, zip-bomb warnings, overwrite confirmation
+- Integrity test: "무결성 검사" (Test integrity) button on the contents screen, or `--test <file>` on the command line — every entry is actually decoded into a temporary folder, verified, and deleted, leaving nothing in your folders (password-protected archives are tested after entering the password)
+- Path-traversal blocking, zip-bomb warnings
+- Overwrite confirmation: when a file already exists, choose cancel (default), skip, or overwrite
 - Light/dark UI
 
 ## Current status (measured 2026-12-20)
 
 - v0.1.2 released: [download](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) (`jangmunzip.exe`, about 8.2 MiB)
-- 135 tests passing (ZIP/7Z round-trip hashes, all ALZ/EGG methods and encryption, other formats, shell rules)
+- 174 tests passing (ZIP/7Z round-trip hashes, all ALZ/EGG methods and encryption, other formats, shell rules)
 - winget registration in progress
 - Korean IME and real-screen checks pending real Windows hardware
 

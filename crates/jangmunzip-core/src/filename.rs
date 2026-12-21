@@ -21,7 +21,12 @@ pub fn recover_filename(raw: &[u8], utf8_flag: bool) -> String {
             // to parse as UTF-8. Prefer CP949 only when it yields Hangul and
             // the UTF-8 reading does not.
             let (cp949, had_errors) = crate::alz_egg::decode_cp949(raw);
-            if !had_errors && contains_hangul(&cp949) && !contains_hangul(s) {
+            // café.txt: valid UTF-8 Latin text must not be
+            // reinterpreted as CP949 Hangul (caf챕.txt).
+            let real_text = s
+                .chars()
+                .any(|c| matches!(c as u32, 0x00C0..=0x024F | 0x0370..=0x03FF | 0x0400..=0x04FF));
+            if !had_errors && contains_hangul(&cp949) && !contains_hangul(s) && !real_text {
                 compose_hangul(&cp949)
             } else {
                 compose_hangul(s)
@@ -106,7 +111,9 @@ pub fn compose_hangul(s: &str) -> String {
             }
         }
         // LV syllable followed by T jamo -> LVT syllable.
-        if (S_BASE..S_BASE + L_COUNT * N_COUNT).contains(&cp) && (cp - S_BASE) % T_COUNT == 0 {
+        if (S_BASE..S_BASE + L_COUNT * N_COUNT).contains(&cp)
+            && (cp - S_BASE).is_multiple_of(T_COUNT)
+        {
             if let Some(&next) = chars.peek() {
                 let t = next as u32;
                 if (T_BASE + 1..T_BASE + T_COUNT).contains(&t) {
@@ -170,5 +177,7 @@ mod tests {
     #[test]
     fn non_korean_utf8_kept() {
         assert_eq!(recover_filename("café.txt".as_bytes(), true), "café.txt");
+        // Even without the UTF-8 flag (callers cannot always read it).
+        assert_eq!(recover_filename("café.txt".as_bytes(), false), "café.txt");
     }
 }

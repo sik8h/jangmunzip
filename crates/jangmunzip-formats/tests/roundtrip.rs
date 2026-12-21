@@ -232,7 +232,7 @@ fn dual16(v: u16) -> [u8; 4] {
 }
 
 fn dir_record(id: &[u8], block: u32, len: u32, is_dir: bool) -> Vec<u8> {
-    let rec_len = 33 + id.len() + if id.len() % 2 == 0 { 1 } else { 0 };
+    let rec_len = 33 + id.len() + if id.len().is_multiple_of(2) { 1 } else { 0 };
     let mut r = vec![0u8; rec_len];
     r[0] = rec_len as u8;
     r[2..10].copy_from_slice(&dual32(block));
@@ -726,4 +726,175 @@ fn lane24_writeto_parent_dir_escape_rejected() {
         !dir.join("evil.txt").exists(),
         "must not write outside dest"
     );
+}
+
+#[test]
+fn audit20261221_safe_join_83_and_depth() {
+    let dest = Path::new("/tmp/dest");
+    assert!(safe_join(dest, "PROGRA~1/evil.txt").is_err());
+    assert!(safe_join(dest, "LONGFI~1.TXT").is_err());
+    assert!(safe_join(dest, &vec!["a"; 65].join("/")).is_err());
+    assert!(safe_join(dest, "backup~final.txt").is_ok());
+}
+
+// ---------- TAR Skip 바이트 계수 가드 ----------
+
+fn make_tar_entries(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut builder = tar::Builder::new(Vec::new());
+    for (name, data) in entries {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, *data).unwrap();
+    }
+    builder.into_inner().unwrap()
+}
+
+#[test]
+fn tar_skip_bytes_count_toward_total_guard() {
+    // 건너뛴 항목도 디코딩하므로 전체 상한에 계수해야 한다.
+    // 쓰기 바이트만 세면 선택 해제 뒤에 폭탄을 숨길 수 있다.
+    let dir = tmp("tar-skip-total-guard");
+    let skipped = vec![0u8; 2048];
+    let bytes = make_tar_entries(&[("keep.txt", b"keep"), ("skip.bin", &skipped)]);
+    let dest = dir.join("out");
+    let limits = Limits {
+        max_total_bytes: 1024,
+        ..Limits::default()
+    };
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "keep.txt" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let result =
+        extract_tar_with_selector(bytes.as_slice(), &dest, None, &limits, Some(&mut selector));
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+    assert!(!dest.join("keep.txt").exists(), "partial output cleaned up");
+}
+
+#[test]
+fn tar_skip_bytes_count_toward_ratio_guard() {
+    // tar.gz에서 건너뛴 고압축 데이터도 비율 가드에 계수해야 한다.
+    let dir = tmp("tar-skip-ratio-guard");
+    let skipped = vec![0u8; 4 * 1024 * 1024];
+    let tar_bytes = make_tar_entries(&[("keep.txt", b"keep"), ("skip.bin", &skipped)]);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    enc.write_all(&tar_bytes).unwrap();
+    let gz = enc.finish().unwrap();
+    let dest = dir.join("out");
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "keep.txt" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let result = extract_tar_gz_with_selector(
+        gz.as_slice(),
+        &dest,
+        Some(gz.len() as u64),
+        &Limits::default(),
+        Some(&mut selector),
+    );
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+    assert!(!dest.join("keep.txt").exists(), "partial output cleaned up");
+}
+
+#[test]
+fn tar_skip_entry_limit_and_link_data_counted() {
+    // 항목 상한을 넘는 Skip 항목과, 데이터가 실린 링크 항목도
+    // 건너뛰기 전에 가드에 걸려야 한다.
+    let dir = tmp("tar-skip-entry-guard");
+    let skipped = vec![0u8; 2048];
+    let bytes = make_tar_entries(&[("skip.bin", &skipped)]);
+    let limits = Limits {
+        max_entry_bytes: 1024,
+        ..Limits::default()
+    };
+    let mut selector =
+        |_meta: &EntryMeta<'_>| -> Result<EntryDisposition> { Ok(EntryDisposition::Skip) };
+    let result = extract_tar_with_selector(
+        bytes.as_slice(),
+        &dir.join("out"),
+        None,
+        &limits,
+        Some(&mut selector),
+    );
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Symlink);
+    header.set_size(skipped.len() as u64);
+    header.set_mode(0o777);
+    header.set_link_name("target").unwrap();
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "link", skipped.as_slice())
+        .unwrap();
+    let link_bytes = builder.into_inner().unwrap();
+    let total_limits = Limits {
+        max_total_bytes: 1024,
+        ..Limits::default()
+    };
+    let result = extract_tar(
+        link_bytes.as_slice(),
+        &dir.join("link-out"),
+        None,
+        &total_limits,
+    );
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+}
+
+#[test]
+fn tar_skip_report_total_is_written_only() {
+    // 가드 계수와 달리 보고서 total_bytes는 실제 쓴 바이트만 센다.
+    let dir = tmp("tar-skip-report-total");
+    let skipped = vec![0u8; 2048];
+    let bytes = make_tar_entries(&[("keep.txt", b"keep"), ("skip.bin", &skipped)]);
+    let dest = dir.join("out");
+    let mut selector = |meta: &EntryMeta<'_>| -> Result<EntryDisposition> {
+        if meta.name == "keep.txt" {
+            Ok(EntryDisposition::Write)
+        } else {
+            Ok(EntryDisposition::Skip)
+        }
+    };
+    let report = extract_tar_with_selector(
+        bytes.as_slice(),
+        &dest,
+        None,
+        &Limits::default(),
+        Some(&mut selector),
+    )
+    .unwrap();
+    assert_eq!(report.total_bytes, 4);
+    assert_eq!(report.skipped, 1);
+}
+
+#[test]
+fn tar_dir_entry_data_counted() {
+    // 데이터가 실린 폴더 항목도 쓰지 않는 바이트를 가드에 계수한다.
+    let dir = tmp("tar-dir-data-guard");
+    let data = vec![0u8; 2048];
+    let mut builder = tar::Builder::new(Vec::new());
+    let mut header = tar::Header::new_gnu();
+    header.set_entry_type(tar::EntryType::Directory);
+    header.set_size(data.len() as u64);
+    header.set_mode(0o755);
+    header.set_cksum();
+    builder
+        .append_data(&mut header, "folder/", data.as_slice())
+        .unwrap();
+    let bytes = builder.into_inner().unwrap();
+    let limits = Limits {
+        max_total_bytes: 1024,
+        ..Limits::default()
+    };
+    let result = extract_tar(bytes.as_slice(), &dir.join("out"), None, &limits);
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
 }

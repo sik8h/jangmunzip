@@ -249,13 +249,26 @@ fn decode_name(bytes: &[u8], codepage: u16) -> Result<String> {
 
 // ---------- decompression ----------
 fn decompress(method: Method, raw: &[u8], uncompressed_size: u64) -> Result<Vec<u8>> {
+    // Reject implausible expansion before any decoder allocates based on
+    // the declared size (fuzz OOM 2026-12-21: a solid EGG entry declared
+    // 275 GB against a few hundred compressed bytes, and the AZO decoder
+    // pre-allocated the claimed block). Same policy as the app-level bomb
+    // guard: 1000x ratio with a 1 MiB floor for small entries.
+    if uncompressed_size > 1024 * 1024
+        && uncompressed_size > (raw.len() as u64).saturating_mul(1000)
+    {
+        return Err(Error::Invalid("declared size exceeds 1000x compressed size"));
+    }
     // Read at most uncompressed_size+1 so a lying header cannot force an
     // unbounded allocation; the caller checks the exact size afterwards.
     let limit = uncompressed_size.saturating_add(1);
     let mut out = Vec::new();
     match method {
         Method::Store => {
-            out.extend_from_slice(raw);
+            // Cap like every other method: a lying header must not
+            // copy gigabytes before the size check rejects it.
+            let take = (limit as usize).min(raw.len());
+            out.extend_from_slice(&raw[..take]);
         }
         Method::Deflate => {
             flate2::read::DeflateDecoder::new(raw)
@@ -277,6 +290,9 @@ fn decompress(method: Method, raw: &[u8], uncompressed_size: u64) -> Result<Vec<
             }
             let props = raw[4];
             let dict_size = u32::from_le_bytes(raw[5..9].try_into().unwrap());
+            if dict_size > 512 * 1024 * 1024 {
+                return Err(Error::Invalid("lzma dictionary too large"));
+            }
             let reader = lzma_rust2::LzmaReader::new_with_props(
                 &raw[9..],
                 uncompressed_size,
@@ -642,6 +658,9 @@ impl Archive {
             };
             if flags != 0 {
                 let rfs = ((flags & 0xF0) >> 4) as usize;
+                if rfs > 8 {
+                    return Err(Error::Invalid("alz size field too wide"));
+                }
                 let info = r.read(rfs * 2 + 6)?;
                 let method_val = i16::from_le_bytes(info[0..2].try_into().unwrap());
                 // EggDotNet mapping: 2 -> deflate, anything else -> store.

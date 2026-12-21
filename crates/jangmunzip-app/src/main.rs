@@ -10,9 +10,9 @@ slint::include_modules!();
 
 use jangmunzip_core::archive_ops::{
     collect_inputs, create_archive, create_archive_with_options, detect_format,
-    extract_archive_with_policy, find_conflicts, is_archive, list_archive, smart_extract,
-    smart_extract_with_password, verify_password, ArchiveListing, CreateFormat, CreateOptions,
-    OverwritePolicy, Progress,
+    extract_archive_with_policy, find_conflicts_with_password, is_archive, list_archive,
+    list_archive_with_password, smart_extract, smart_extract_with_password, test_archive,
+    verify_password, ArchiveListing, CreateFormat, CreateOptions, OverwritePolicy, Progress,
 };
 use jangmunzip_core::ArchiveInput;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
@@ -35,6 +35,9 @@ pub const SCREEN_CONFLICT: i32 = 6;
 enum PendingExtract {
     All,
     Selected,
+    Test,
+    /// Header-encrypted archive: list it once the password verifies.
+    Open,
 }
 
 /// Work waiting on the overwrite dialog (screen 6).
@@ -161,14 +164,13 @@ fn refresh_shell_status(ui: &MainWindow) {
                 let current = std::env::current_exe()
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or_default();
-                if jangmunzip_core::shell::registry_plan::needs_reregister(
-                    Some(&path),
-                    &current,
-                ) {
+                if jangmunzip_core::shell::registry_plan::needs_reregister(Some(&path), &current) {
                     ui.set_shell_registered(false);
                     ui.set_shell_status(
-                        format!("우클릭 메뉴가 다른 위치({path})로 등록돼 있습니다. 다시 등록해 주세요")
-                            .into(),
+                        format!(
+                            "우클릭 메뉴가 다른 위치({path})로 등록돼 있습니다. 다시 등록해 주세요"
+                        )
+                        .into(),
                     );
                 } else {
                     ui.set_shell_registered(true);
@@ -234,7 +236,16 @@ fn show_error(ui: &MainWindow, msg: &str) {
 }
 
 fn open_archive(ui: &MainWindow, state: &SharedState, path: PathBuf) {
-    match list_archive(&path) {
+    open_archive_with_password(ui, state, path, None);
+}
+
+fn open_archive_with_password(
+    ui: &MainWindow,
+    state: &SharedState,
+    path: PathBuf,
+    password: Option<String>,
+) {
+    match list_archive_with_password(&path, password.as_deref()) {
         Ok(listing) => {
             let name = path
                 .file_name()
@@ -271,14 +282,48 @@ fn open_archive(ui: &MainWindow, state: &SharedState, path: PathBuf) {
                 st.listing = Some(listing);
                 st.selected.clear();
                 st.search.clear();
-                st.password = None;
+                st.password = password;
                 st.pending_extract = None;
             }
             ui.set_search_text("".into());
             refresh_entries(ui, state);
             ui.set_screen(SCREEN_LIST);
         }
-        Err(e) => show_error(ui, &e.to_string()),
+        // Header-encrypted 7Z: names cannot be listed yet. Keep the
+        // path, prompt, and list after the password verifies.
+        Err(jangmunzip_core::Error::PasswordRequired) => {
+            {
+                let mut st = state.borrow_mut();
+                st.archive_path = Some(path);
+                st.listing = None;
+                st.selected.clear();
+                st.search.clear();
+                st.password = None;
+                st.pending_extract = Some(PendingExtract::Open);
+            }
+            ui.set_password_text("".into());
+            ui.set_password_error("".into());
+            ui.set_screen(SCREEN_PASSWORD);
+        }
+        Err(e) => {
+            // 열기 실패 시 이전 목록·비밀번호가 남아 오인하지 않게 비운다.
+            {
+                let mut st = state.borrow_mut();
+                st.archive_path = None;
+                st.listing = None;
+                st.selected.clear();
+                st.search.clear();
+                st.password = None;
+                st.pending_extract = None;
+            }
+            ui.set_archive_name("".into());
+            ui.set_archive_summary("".into());
+            ui.set_archive_badge("".into());
+            ui.set_search_text("".into());
+            refresh_entries(ui, state);
+            ui.set_screen(SCREEN_EMPTY);
+            show_error(ui, &e.to_string());
+        }
     }
 }
 
@@ -488,6 +533,45 @@ fn password_gate(ui: &MainWindow, state: &SharedState, pending: PendingExtract) 
     }
 }
 
+fn start_test(
+    ui: &MainWindow,
+    state: &SharedState,
+    busy: &Arc<AtomicBool>,
+    cancel: &Arc<AtomicBool>,
+) {
+    let Some(path) = state.borrow().archive_path.clone() else {
+        show_error(ui, "먼저 압축 파일을 여세요");
+        return;
+    };
+    if password_gate(ui, state, PendingExtract::Test) {
+        return;
+    }
+    let password = state.borrow().password.clone();
+    run_job(
+        ui,
+        busy,
+        cancel,
+        "무결성 검사 중",
+        SCREEN_LIST,
+        move |cb| {
+            test_archive(&path, password.as_deref(), cb)
+                .map(|r| {
+                    let mut msg = format!(
+                        "무결성 검사 통과 · {} {}개 · {}",
+                        r.format.label(),
+                        r.entries,
+                        human_size(r.total_size)
+                    );
+                    if let Some(w) = &r.cleanup_warning {
+                        msg.push_str(&format!(" · 경고: {w}"));
+                    }
+                    msg
+                })
+                .map_err(|e| format!("무결성 검사 실패: {e}"))
+        },
+    );
+}
+
 fn start_extract_all(
     ui: &MainWindow,
     state: &SharedState,
@@ -560,7 +644,8 @@ fn start_extract_selected(
     );
     let dest = parent.join(&stem);
     // Overwrite dialog: pre-scan conflicts before writing anything.
-    match find_conflicts(&path, &dest, Some(&selected)) {
+    let stored_password = state.borrow().password.clone();
+    match find_conflicts_with_password(&path, &dest, Some(&selected), stored_password.as_deref()) {
         Ok(conflicts) if !conflicts.is_empty() => {
             let shown: Vec<&str> = conflicts.iter().take(5).map(|c| c.as_str()).collect();
             ui.set_conflict_title(format!("이미 있는 파일 {}개", conflicts.len()).into());
@@ -797,8 +882,17 @@ fn start_compress(
 #[derive(Debug, PartialEq, Eq)]
 enum CliAction {
     Selftest,
-    List(PathBuf),
+    List {
+        path: PathBuf,
+        password: Option<String>,
+        password_stdin: bool,
+    },
     SmartExtract {
+        path: PathBuf,
+        password: Option<String>,
+        password_stdin: bool,
+    },
+    Test {
         path: PathBuf,
         password: Option<String>,
         password_stdin: bool,
@@ -813,7 +907,29 @@ fn parse_cli(args: &[String]) -> Result<CliAction, String> {
     }
     if let Some(pos) = args.iter().position(|a| a == "--list") {
         let path = args.get(pos + 1).ok_or("--list <archive>")?;
-        return Ok(CliAction::List(PathBuf::from(path)));
+        let password = args
+            .iter()
+            .position(|a| a == "--password")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
+        return Ok(CliAction::List {
+            path: PathBuf::from(path),
+            password,
+            password_stdin: args.iter().any(|a| a == "--password-stdin"),
+        });
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--test") {
+        let path = args.get(pos + 1).ok_or("--test <archive>")?;
+        let password = args
+            .iter()
+            .position(|a| a == "--password")
+            .and_then(|i| args.get(i + 1))
+            .cloned();
+        return Ok(CliAction::Test {
+            path: PathBuf::from(path),
+            password,
+            password_stdin: args.iter().any(|a| a == "--password-stdin"),
+        });
     }
     if let Some(pos) = args
         .iter()
@@ -939,6 +1055,22 @@ fn attach_parent_console() {
 #[cfg(not(windows))]
 fn attach_parent_console() {}
 
+/// CLI 비밀번호: --password-stdin 우선, --password는 노출 경고.
+fn cli_password(password: &Option<String>, password_stdin: bool) -> Option<String> {
+    if password.is_some() {
+        eprintln!(
+            "경고: --password 값은 프로세스 목록과 셸 기록에 남습니다. --password-stdin 사용을 권장합니다."
+        );
+    }
+    if password_stdin {
+        use std::io::BufRead;
+        let mut line = String::new();
+        std::io::stdin().lock().read_line(&mut line).ok();
+        return Some(line.trim_end_matches(['\r', '\n']).to_string());
+    }
+    password.clone()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let action = match parse_cli(&args) {
@@ -950,15 +1082,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if matches!(
         action,
-        CliAction::Selftest | CliAction::List(_) | CliAction::SmartExtract { .. }
+        CliAction::Selftest
+            | CliAction::List { .. }
+            | CliAction::SmartExtract { .. }
+            | CliAction::Test { .. }
     ) {
         attach_parent_console();
     }
     // Headless helpers (also what the Explorer menu invokes).
     match &action {
         CliAction::Selftest => return selftest(),
-        CliAction::List(path) => {
-            let listing = list_archive(path).map_err(|e| e.to_string())?;
+        CliAction::List {
+            path,
+            password,
+            password_stdin,
+        } => {
+            let effective = cli_password(password, *password_stdin);
+            let listing = list_archive_with_password(path, effective.as_deref())
+                .map_err(|e| e.to_string())?;
             println!(
                 "format={} entries={}",
                 listing.format.label(),
@@ -974,29 +1115,33 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             password,
             password_stdin,
         } => {
-            // A password on the command line is visible in the process
-            // list and shell history; steer users to stdin instead.
-            if password.is_some() {
-                eprintln!(
-                    "경고: --password 값은 프로세스 목록과 셸 기록에 남습니다. --password-stdin 사용을 권장합니다."
-                );
-            }
-            let stdin_password = if *password_stdin {
-                use std::io::BufRead;
-                let mut line = String::new();
-                std::io::stdin().lock().read_line(&mut line).ok();
-                Some(line.trim_end_matches(['\r', '\n']).to_string())
-            } else {
-                None
-            };
-            let effective = stdin_password.as_deref().or(password.as_deref());
+            let effective = cli_password(password, *password_stdin);
             let (dest, files, warnings) =
-                smart_extract_with_password(path, effective, &mut |_| true)
+                smart_extract_with_password(path, effective.as_deref(), &mut |_| true)
                     .map_err(|e| e.to_string())?;
             for w in &warnings {
                 println!("warning: {w}");
             }
             println!("extracted {} files to {}", files.len(), dest.display());
+            return Ok(());
+        }
+        CliAction::Test {
+            path,
+            password,
+            password_stdin,
+        } => {
+            let effective = cli_password(password, *password_stdin);
+            let report = test_archive(path, effective.as_deref(), &mut |_| true)
+                .map_err(|e| e.to_string())?;
+            println!(
+                "test ok format={} entries={} total_size={}",
+                report.format.label(),
+                report.entries,
+                report.total_size
+            );
+            if let Some(w) = &report.cleanup_warning {
+                eprintln!("warning: {w}");
+            }
             return Ok(());
         }
         CliAction::Compress(_) | CliAction::Gui(_) => {}
@@ -1101,6 +1246,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let state = Rc::clone(&state);
         let cancel = Arc::clone(&cancel);
         let busy = Arc::clone(&busy);
+        ui.on_test_clicked(move || {
+            if let Some(ui) = weak.upgrade() {
+                start_test(&ui, &state, &busy, &cancel);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        let cancel = Arc::clone(&cancel);
+        let busy = Arc::clone(&busy);
         ui.on_password_submit(move |pw| {
             if let Some(ui) = weak.upgrade() {
                 let pw = pw.to_string();
@@ -1119,12 +1275,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_password_error("".into());
                         ui.set_screen(SCREEN_LIST);
                         match pending {
+                            Some(PendingExtract::Open) => {
+                                let pw = state.borrow().password.clone();
+                                open_archive_with_password(&ui, &state, path, pw)
+                            }
                             Some(PendingExtract::All) => {
                                 start_extract_all(&ui, &state, &busy, &cancel)
                             }
                             Some(PendingExtract::Selected) => {
                                 start_extract_selected(&ui, &state, &busy, &cancel)
                             }
+                            Some(PendingExtract::Test) => start_test(&ui, &state, &busy, &cancel),
                             None => {}
                         }
                     }
@@ -1140,10 +1301,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let state = Rc::clone(&state);
         ui.on_password_cancel(move || {
             if let Some(ui) = weak.upgrade() {
-                state.borrow_mut().pending_extract = None;
+                let has_listing = {
+                    let mut st = state.borrow_mut();
+                    st.pending_extract = None;
+                    st.listing.is_some()
+                };
                 ui.set_password_text("".into());
                 ui.set_password_error("".into());
-                ui.set_screen(SCREEN_LIST);
+                ui.set_screen(if has_listing {
+                    SCREEN_LIST
+                } else {
+                    SCREEN_EMPTY
+                });
             }
         });
     }
@@ -1561,7 +1730,27 @@ mod cli_tests {
         );
         assert_eq!(
             parse_cli(&args(&["--list", "a.zip"])).unwrap(),
-            CliAction::List(PathBuf::from("a.zip"))
+            CliAction::List {
+                path: PathBuf::from("a.zip"),
+                password: None,
+                password_stdin: false,
+            }
+        );
+        assert_eq!(
+            parse_cli(&args(&["--list", "a.7z", "--password-stdin"])).unwrap(),
+            CliAction::List {
+                path: PathBuf::from("a.7z"),
+                password: None,
+                password_stdin: true,
+            }
+        );
+        assert_eq!(
+            parse_cli(&args(&["--list", "a.7z", "--password", "pw"])).unwrap(),
+            CliAction::List {
+                path: PathBuf::from("a.7z"),
+                password: Some("pw".into()),
+                password_stdin: false,
+            }
         );
         assert_eq!(
             parse_cli(&args(&["--smart-extract", "a.zip"])).unwrap(),
