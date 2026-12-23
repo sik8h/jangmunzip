@@ -13,13 +13,13 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-pc-windows-msvc
       - uses: Swatinem/rust-cache@v2
       - name: Cache ALZ/EGG fixtures
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: crates/jangmunzip-alz-egg/tests/fixtures
           key: egg-fixtures-78b64f5
@@ -42,7 +42,7 @@ jobs:
           .\target\release\jangmunzip.exe --selftest
           $size = (Get-Item .\target\release\jangmunzip.exe).Length
           "EXE size: $size bytes ($([math]::Round($size / 1MB, 2)) MB)" | Tee-Object -FilePath size.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: jangmunzip-windows
           path: |
@@ -54,7 +54,7 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       # .cargo/config.toml links with ld.lld (--icf=all) for size.
       # yeslogic-fontconfig-sys (via Slint) probes fontconfig with
       # pkg-config at build time, so the dev package is required.
@@ -67,7 +67,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Cache ALZ/EGG fixtures
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: crates/jangmunzip-alz-egg/tests/fixtures
           key: egg-fixtures-78b64f5
