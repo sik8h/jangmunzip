@@ -19,10 +19,10 @@ use jangmunzip_core::ArchiveInput;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
 use std::cell::RefCell;
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 pub const SCREEN_EMPTY: i32 = 0;
 pub const SCREEN_LIST: i32 = 1;
@@ -31,6 +31,7 @@ pub const SCREEN_PROGRESS: i32 = 3;
 pub const SCREEN_ABOUT: i32 = 4;
 pub const SCREEN_PASSWORD: i32 = 5;
 pub const SCREEN_CONFLICT: i32 = 6;
+pub const SCREEN_LOADING: i32 = 7;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PendingExtract {
@@ -47,6 +48,17 @@ enum PendingConflict {
     Compress,
 }
 
+/// A listing finished on a worker thread, waiting for the UI thread.
+struct Loaded {
+    seq: u64,
+    path: PathBuf,
+    password: Option<String>,
+    result: Result<ArchiveListing, jangmunzip_core::Error>,
+}
+
+/// Where workers leave finished listings.
+type LoadedSlot = Arc<Mutex<Vec<Loaded>>>;
+
 #[derive(Default)]
 struct State {
     archive_path: Option<PathBuf>,
@@ -61,6 +73,12 @@ struct State {
     /// Never persisted; cleared when another archive opens.
     password: Option<String>,
     pending_extract: Option<PendingExtract>,
+    /// Number of the listing the user is waiting for. Opening another
+    /// archive or cancelling moves it on, so older results are dropped.
+    load_seq: u64,
+    /// Status line to show once that listing arrives.
+    load_note: Option<&'static str>,
+    loaded: LoadedSlot,
 }
 
 type SharedState = Rc<RefCell<State>>;
@@ -240,13 +258,101 @@ fn open_archive(ui: &MainWindow, state: &SharedState, path: PathBuf) {
     open_archive_with_password(ui, state, path, None);
 }
 
+/// Read the list on a worker thread so the window keeps responding.
+/// A large TAR.GZ or split archive can take many seconds. The result
+/// comes back through the `list-loaded` callback ([`finish_load`]).
 fn open_archive_with_password(
     ui: &MainWindow,
     state: &SharedState,
     path: PathBuf,
     password: Option<String>,
 ) {
-    match list_archive_with_password(&path, password.as_deref()) {
+    let (seq, slot) = {
+        let mut st = state.borrow_mut();
+        st.load_seq += 1;
+        st.load_note = None;
+        (st.load_seq, Arc::clone(&st.loaded))
+    };
+    ui.set_loading_name(
+        path.file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+            .into(),
+    );
+    ui.set_screen(SCREEN_LOADING);
+    let weak = ui.as_weak();
+    std::thread::spawn(move || {
+        let result = read_list(&path, password.as_deref());
+        slot.lock().unwrap_or_else(|e| e.into_inner()).push(Loaded {
+            seq,
+            path,
+            password,
+            result,
+        });
+        let _ = slint::invoke_from_event_loop(move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.invoke_list_loaded();
+            }
+        });
+    });
+}
+
+/// The worker's job. A typed password is verified first: listing alone
+/// does not prove it for every format.
+fn read_list(
+    path: &Path,
+    password: Option<&str>,
+) -> Result<ArchiveListing, jangmunzip_core::Error> {
+    if let Some(pw) = password {
+        verify_password(path, pw)?;
+    }
+    list_archive_with_password(path, password)
+}
+
+/// Stop waiting for the listing in flight, if any. The worker cannot be
+/// interrupted; its result is ignored when it arrives.
+fn abandon_load(state: &SharedState) {
+    let mut st = state.borrow_mut();
+    st.load_seq += 1;
+    st.load_note = None;
+}
+
+/// The finished listing numbered `seq`, if it has arrived. Every other
+/// finished listing is stale and is thrown away.
+fn take_current(slot: &LoadedSlot, seq: u64) -> Option<Loaded> {
+    slot.lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .drain(..)
+        .find(|l| l.seq == seq)
+}
+
+/// Leave the loading screen. If the user opened the about dialog while
+/// waiting, keep it open and go to `screen` when it closes.
+fn show_after_load(ui: &MainWindow, state: &SharedState, screen: i32) {
+    if ui.get_screen() == SCREEN_ABOUT {
+        state.borrow_mut().prev_screen = screen;
+    } else {
+        ui.set_screen(screen);
+    }
+}
+
+/// UI-thread half of [`open_archive_with_password`].
+fn finish_load(ui: &MainWindow, state: &SharedState) {
+    let (slot, seq) = {
+        let st = state.borrow();
+        (Arc::clone(&st.loaded), st.load_seq)
+    };
+    let Some(Loaded {
+        path,
+        password,
+        result,
+        ..
+    }) = take_current(&slot, seq)
+    else {
+        return;
+    };
+    let note = state.borrow_mut().load_note.take();
+    match result {
         Ok(listing) => {
             let name = path
                 .file_name()
@@ -272,7 +378,7 @@ fn open_archive_with_password(
                 "".into()
             });
             if listing.warnings.is_empty() {
-                ui.set_status_right("목록 읽기 완료".into());
+                ui.set_status_right(note.unwrap_or("목록 읽기 완료").into());
             } else {
                 // H1: 폭탄 경고를 화면에 표시한다.
                 ui.set_status_right(format!("경고: {}", listing.warnings.join(" / ")).into());
@@ -286,9 +392,15 @@ fn open_archive_with_password(
                 st.password = password;
                 st.pending_extract = None;
             }
+            ui.set_password_text("".into());
             ui.set_search_text("".into());
             refresh_entries(ui, state);
-            ui.set_screen(SCREEN_LIST);
+            show_after_load(ui, state, SCREEN_LIST);
+        }
+        // A typed password did not work: stay on the password dialog.
+        Err(e) if password.is_some() => {
+            ui.set_password_error(e.to_string().into());
+            show_after_load(ui, state, SCREEN_PASSWORD);
         }
         // Header-encrypted 7Z: names cannot be listed yet. Keep the
         // path, prompt, and list after the password verifies.
@@ -304,7 +416,7 @@ fn open_archive_with_password(
             }
             ui.set_password_text("".into());
             ui.set_password_error("".into());
-            ui.set_screen(SCREEN_PASSWORD);
+            show_after_load(ui, state, SCREEN_PASSWORD);
         }
         Err(e) => {
             // 열기 실패 시 이전 목록·비밀번호가 남아 오인하지 않게 비운다.
@@ -322,7 +434,7 @@ fn open_archive_with_password(
             ui.set_archive_badge("".into());
             ui.set_search_text("".into());
             refresh_entries(ui, state);
-            ui.set_screen(SCREEN_EMPTY);
+            show_after_load(ui, state, SCREEN_EMPTY);
             show_error(ui, &e.to_string());
         }
     }
@@ -358,6 +470,7 @@ fn setup_compress_multi(ui: &MainWindow, state: &SharedState, sources: Vec<PathB
     ui.set_opt_password(false);
     ui.set_opt_password_text("".into());
     ui.set_opt_password_confirm("".into());
+    abandon_load(state);
     state.borrow_mut().compress_sources = sources;
     ui.set_screen(SCREEN_COMPRESS);
 }
@@ -408,7 +521,7 @@ fn open_dropped(ui: &MainWindow, state: &SharedState, paths: Vec<PathBuf>) {
         _ => {
             if existing.iter().all(|p| p.is_file() && is_archive(p)) {
                 open_archive(ui, state, existing.into_iter().next().unwrap());
-                ui.set_status_right("압축 파일은 한 번에 하나씩 엽니다".into());
+                state.borrow_mut().load_note = Some("압축 파일은 한 번에 하나씩 엽니다");
             } else {
                 setup_compress_multi(ui, state, existing);
             }
@@ -1237,6 +1350,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ui.set_screen(SCREEN_LIST);
                     return;
                 };
+                // Header-encrypted archive: verifying and listing can be
+                // slow, so both run on the worker.
+                if state.borrow().pending_extract == Some(PendingExtract::Open) {
+                    ui.set_password_error("".into());
+                    open_archive_with_password(&ui, &state, path, Some(pw));
+                    return;
+                }
                 match verify_password(&path, &pw) {
                     Ok(_) => {
                         let pending = {
@@ -1248,10 +1368,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         ui.set_password_error("".into());
                         ui.set_screen(SCREEN_LIST);
                         match pending {
-                            Some(PendingExtract::Open) => {
-                                let pw = state.borrow().password.clone();
-                                open_archive_with_password(&ui, &state, path, pw)
-                            }
                             Some(PendingExtract::All) => {
                                 start_extract_all(&ui, &state, &busy, &cancel)
                             }
@@ -1259,7 +1375,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                                 start_extract_selected(&ui, &state, &busy, &cancel)
                             }
                             Some(PendingExtract::Test) => start_test(&ui, &state, &busy, &cancel),
-                            None => {}
+                            // Open returned above.
+                            Some(PendingExtract::Open) | None => {}
                         }
                     }
                     Err(e) => {
@@ -1274,6 +1391,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let state = Rc::clone(&state);
         ui.on_password_cancel(move || {
             if let Some(ui) = weak.upgrade() {
+                let has_listing = {
+                    let mut st = state.borrow_mut();
+                    st.pending_extract = None;
+                    st.listing.is_some()
+                };
+                ui.set_password_text("".into());
+                ui.set_password_error("".into());
+                ui.set_screen(if has_listing {
+                    SCREEN_LIST
+                } else {
+                    SCREEN_EMPTY
+                });
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_list_loaded(move || {
+            if let Some(ui) = weak.upgrade() {
+                finish_load(&ui, &state);
+            }
+        });
+    }
+    {
+        let weak = ui.as_weak();
+        let state = Rc::clone(&state);
+        ui.on_load_cancel(move || {
+            if let Some(ui) = weak.upgrade() {
+                abandon_load(&state);
                 let has_listing = {
                     let mut st = state.borrow_mut();
                     st.pending_extract = None;
@@ -1628,6 +1775,54 @@ mod cli_tests {
 
     fn args(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn only_the_awaited_listing_is_applied() {
+        let slot = LoadedSlot::default();
+        for seq in [1, 2, 3] {
+            slot.lock().unwrap().push(Loaded {
+                seq,
+                path: PathBuf::from(format!("{seq}.zip")),
+                password: None,
+                result: Err(jangmunzip_core::Error::PasswordRequired),
+            });
+        }
+        let got = take_current(&slot, 2).expect("listing 2");
+        assert_eq!(got.path, PathBuf::from("2.zip"));
+        assert!(slot.lock().unwrap().is_empty());
+        assert!(take_current(&slot, 4).is_none());
+    }
+
+    #[test]
+    fn worker_checks_a_typed_password() {
+        let dir = std::env::temp_dir().join(format!("jangmunzip-readlist-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("memo.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let archive = dir.join("locked.7z");
+        let options = CreateOptions {
+            split_size: None,
+            password: Some("right".into()),
+        };
+        create_archive_with_options(
+            &[ArchiveInput::new("memo.txt", file)],
+            &archive,
+            CreateFormat::SevenZ,
+            1,
+            &options,
+            &mut |_| true,
+        )
+        .unwrap();
+
+        let listing = read_list(&archive, Some("right")).unwrap();
+        assert_eq!(listing.entries.len(), 1);
+        assert!(matches!(
+            read_list(&archive, Some("wrong")),
+            Err(jangmunzip_core::Error::WrongPassword)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
