@@ -5,7 +5,7 @@ formats commonly received in Korea.
 
 [한국어](README.md)
 
-> **v0.1.2 released (2026-12-20).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) — `jangmunzip.exe`, about 8.2 MiB, single portable file. winget registration in progress.
+> **v0.1.3 released (2026-12-21).** Download: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.3) — `jangmunzip.exe`, about 8.2 MiB, single portable file. winget registration in progress.
 
 [<img src="docs/made-with-slint.png" alt="Made with Slint" width="160">](https://slint.dev)
 

@@ -4,7 +4,7 @@
 
 [English](README.en.md)
 
-> **v0.1.2 게시됨 (2026-12-20).** 다운로드: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) — `jangmunzip.exe` 약 8.2MiB, 무설치 단일 파일. winget 등록 진행 중.
+> **v0.1.3 게시됨 (2026-12-21).** 다운로드: [GitHub Releases](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.3) — `jangmunzip.exe` 약 8.2MiB, 무설치 단일 파일. winget 등록 진행 중.
 
 [<img src="docs/made-with-slint.png" alt="Made with Slint" width="160">](https://slint.dev)
 
