@@ -9,6 +9,9 @@
 //! 6. 임시 폴더 후 이동 → [`Strategy`]
 //! 7. 완료 후 동작 → `open_folder_after`(기본 false), `delete_source`(항상 false)
 
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+
 /// 압축 파일 안 항목 1개 (목록 읽기 단계에서 수집).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryInfo {
@@ -225,7 +228,9 @@ pub fn is_unsafe_path(path: &str) -> bool {
     if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
         return true; // 드라이브 문자 (C:\, C:상대 모두)
     }
-    path.split(['/', '\\']).any(|c| {
+    // "."은 현재 폴더를 가리킬 뿐이라 건너뛴다. `tar -C 폴더 -cf x.tar .`로
+    // 만든 압축은 모든 항목이 `./`로 시작한다 (core enclosed_path와 동일).
+    path.split(['/', '\\']).filter(|c| *c != ".").any(|c| {
         is_83_alias(c)
             || c.chars().any(|ch| {
                 matches!(ch, '\u{200B}'..='\u{200D}' | '\u{2060}'..='\u{2065}'
@@ -289,22 +294,21 @@ pub fn is_unsafe_path(path: &str) -> bool {
     })
 }
 
-/// 항목 경로 정규화: 구분자 `/` 통일, 앞 `./` 제거, 끝 `/` 제거.
+/// 항목 경로 정규화: 구분자 `/` 통일, `.`과 빈 조각(`//`, 끝 `/`) 제거.
+/// 압축 루트 자체(`./`)는 빈 문자열이 된다.
 fn normalize_entry_path(path: &str) -> String {
-    let mut p = path.replace('\\', "/");
-    while let Some(rest) = p.strip_prefix("./") {
-        p = rest.to_string();
-    }
-    while p.ends_with('/') {
-        p.pop();
-    }
-    p
+    path.split(['/', '\\'])
+        .filter(|p| !p.is_empty() && *p != ".")
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// 압축 파일 이름에서 폴더 이름 후보 추출.
 /// `자료.tar.gz`→`자료`, `백업.part01.rar`→`백업`, `사진.zip`→`사진`.
 pub fn archive_stem(file_name: &str) -> String {
-    let lower = file_name.to_lowercase();
+    // ASCII만 소문자로 바꾼다. 전체 소문자화는 'İ', 'K' 같은 문자의
+    // 바이트 길이를 바꿔 아래 위치 계산이 원본 문자열과 어긋난다.
+    let lower = file_name.to_ascii_lowercase();
     let mut stem = file_name.to_string();
     for compound in [".tar.gz", ".tar.xz", ".tar.bz2", ".tar.zst", ".tar.lz4"] {
         if lower.ends_with(compound) {
@@ -318,7 +322,7 @@ pub fn archive_stem(file_name: &str) -> String {
         }
     }
     // 분할 표기 .part<숫자> 제거
-    let lower_stem = stem.to_lowercase();
+    let lower_stem = stem.to_ascii_lowercase();
     if let Some(idx) = lower_stem.rfind(".part") {
         let tail = &lower_stem[idx + 5..];
         if !tail.is_empty() && tail.bytes().all(|c| c.is_ascii_digit()) {
@@ -399,10 +403,8 @@ pub fn sanitize_folder_name(name: &str) -> String {
 /// 이름 충돌 회피 (규칙 3): `이름` → `이름 (2)` → `이름 (3)` …
 /// 비교는 대소문자 무시(Windows 파일 시스템 규칙).
 pub fn resolve_collision_name(desired: &str, existing_names: &[String]) -> String {
-    let taken = |candidate: &str| {
-        let key = fold_key(candidate);
-        existing_names.iter().any(|e| fold_key(e) == key)
-    };
+    let existing: HashSet<String> = existing_names.iter().map(|e| fold_key(e)).collect();
+    let taken = |candidate: &str| existing.contains(&fold_key(candidate));
     if !taken(desired) {
         return desired.to_string();
     }
@@ -480,17 +482,21 @@ pub fn plan(
     // 규칙 2: 최상위 항목 판정
     let mut top_names: Vec<String> = Vec::new();
     let mut top_is_dir: Vec<bool> = Vec::new();
+    // 이름 키 → top_names 위치. 최상위 항목이 수만 개여도 선형으로 끝난다.
+    let mut top_index: HashMap<String, usize> = HashMap::new();
     for (path, entry) in &normalized {
         let mut parts = path.split('/');
         let top = parts.next().unwrap_or_default().to_string();
         let has_child = parts.next().is_some();
-        match top_names.iter().position(|t| fold_key(t) == fold_key(&top)) {
-            Some(i) => {
+        match top_index.entry(fold_key(&top)) {
+            Entry::Occupied(slot) => {
+                let i = *slot.get();
                 if has_child || entry.is_dir {
                     top_is_dir[i] = true;
                 }
             }
-            None => {
+            Entry::Vacant(slot) => {
+                slot.insert(top_names.len());
                 top_names.push(top);
                 top_is_dir.push(has_child || entry.is_dir);
             }
@@ -767,6 +773,74 @@ mod tests {
         assert!(!p.open_folder_after);
         assert!(!p.delete_source);
         assert_eq!(p.file_collision, FileCollisionPolicy::Ask);
+    }
+
+    #[test]
+    fn dot_slash_entries_are_planned() {
+        // `tar -C 폴더 -czf x.tar.gz .` 모양: 루트 `./` + `./` 접두사.
+        let a = info(
+            "묶음.tar.gz",
+            vec![
+                EntryInfo::dir("./"),
+                EntryInfo::file("./a.txt", 1),
+                EntryInfo::file("./b.txt", 1),
+            ],
+        );
+        assert_eq!(
+            plan_default(&a).unwrap().destination,
+            Destination::NewFolder("묶음".to_string())
+        );
+
+        // 최상위 폴더 하나면 이중 폴더를 만들지 않고 충돌도 감지한다.
+        let b = info(
+            "x.tar",
+            vec![
+                EntryInfo::dir("./"),
+                EntryInfo::file("./자료/./파일.txt", 1),
+            ],
+        );
+        let p = plan(&b, &["자료".to_string()], &Options::default()).unwrap();
+        assert_eq!(p.destination, Destination::CurrentFolder);
+        assert_eq!(
+            p.top_folder_rename,
+            Some(("자료".to_string(), "자료 (2)".to_string()))
+        );
+
+        // 루트 항목뿐이면 빈 압축, `..`과 끝점은 여전히 차단.
+        assert_eq!(
+            plan_default(&info("x.tar", vec![EntryInfo::dir("./")])).unwrap_err(),
+            vec![BlockReason::EmptyArchive]
+        );
+        for bad in ["./../evil.txt", "./a./b.txt", "...", ".\\..\\evil.txt"] {
+            assert!(is_unsafe_path(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn archive_stem_survives_length_changing_lowercase() {
+        // 'İ'(2바이트)는 소문자가 3바이트, 'K'(켈빈, 3바이트)는 1바이트다.
+        assert_eq!(archive_stem("İİİİ.part1.rar"), "İİİİ");
+        assert_eq!(
+            archive_stem("\u{212A}\u{212A}한글.PART01.rar"),
+            "\u{212A}\u{212A}한글"
+        );
+        assert_eq!(archive_stem("İİİİ.TAR.GZ"), "İİİİ");
+    }
+
+    #[test]
+    fn many_top_level_files_plan_quickly() {
+        // 최상위 파일 2만 개에서 1분 넘게 걸리던 제곱 비교 회귀 방지.
+        let entries = (0..20_000)
+            .map(|i| EntryInfo::file(&format!("사진 {i:05}.jpg"), 1))
+            .collect();
+        let started = std::time::Instant::now();
+        let p = plan_default(&info("사진.zip", entries)).unwrap();
+        assert_eq!(p.destination, Destination::NewFolder("사진".to_string()));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            started.elapsed()
+        );
     }
 
     #[test]
