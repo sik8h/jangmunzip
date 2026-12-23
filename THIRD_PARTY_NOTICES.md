@@ -70,11 +70,11 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 
 ## Direct dependencies (highlights)
 
-- sevenz-rust2 0.28.0, lzma-rust2 0.26.1, rars 0.13.4 — Apache-2.0.
+- sevenz-rust2 0.28.0, lzma-rust2 0.26.1, rars 0.13.6 — Apache-2.0.
   rars is used extract-only; the RAR creation API is not exposed in the
   product (its write API is a dev-dependency used to generate test seeds).
-- zip 9.10.0 — MIT. tar 0.4.47, flate2 1.1.11, bzip2 0.6.1,
-  iso9660-joliet 0.1.0, aes, sha1, hmac, pbkdf2 (RustCrypto) —
+- zip 9.10.1 — MIT. tar 0.4.47, flate2 1.1.11, bzip2 0.6.1,
+  iso9660-joliet 0.1.1, aes, sha1, hmac, pbkdf2 (RustCrypto) —
   MIT OR Apache-2.0.
 - libbz2-rs-sys 0.2.8 — bzip2-1.0.6 (BSD-style, pure-Rust bzip2 port).
 - ruzstd 0.9.1 — MIT.
@@ -118,7 +118,7 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | chardetng | 1.0.0 | Apache-2.0 OR MIT |
 | chrono | 0.4.46 | MIT OR Apache-2.0 |
 | cipher | 0.4.4 | MIT OR Apache-2.0 |
-| cipher | 0.5.2 | MIT OR Apache-2.0 |
+| cipher | 0.5.3 | MIT OR Apache-2.0 |
 | clipboard-win | 5.5.0 | BSL-1.0 |
 | clru | 0.6.3 | MIT |
 | cmov | 0.5.4 | Apache-2.0 OR MIT |
@@ -198,7 +198,7 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | indexmap | 2.15.0 | Apache-2.0 OR MIT |
 | inout | 0.1.4 | MIT OR Apache-2.0 |
 | inout | 0.2.6 | MIT OR Apache-2.0 |
-| iso9660-joliet | 0.1.0 | MIT OR Apache-2.0 |
+| iso9660-joliet | 0.1.1 | MIT OR Apache-2.0 |
 | itertools | 0.15.0 | MIT OR Apache-2.0 |
 | itoa | 1.0.19 | MIT OR Apache-2.0 |
 | keyboard-types | 0.8.3 | MIT OR Apache-2.0 |
@@ -242,7 +242,7 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | proc-macro2 | 1.0.107 | MIT OR Apache-2.0 |
 | pulldown-cmark | 0.13.6 | MIT |
 | quote | 1.0.47 | MIT OR Apache-2.0 |
-| rars | 0.13.4 | Apache-2.0 |
+| rars | 0.13.6 | Apache-2.0 |
 | raw-window-handle | 0.6.2 | MIT OR Apache-2.0 OR Zlib |
 | read-fonts | 0.41.0 | MIT OR Apache-2.0 |
 | read-fonts | 0.47.0 | MIT OR Apache-2.0 |
@@ -271,7 +271,7 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | slint-build | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 |
 | slint-macros | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 |
 | slotmap | 1.1.1 | Zlib |
-| smallvec | 1.16.6 | MIT OR Apache-2.0 |
+| smallvec | 1.16.7 | MIT OR Apache-2.0 |
 | smol_str | 0.2.2 | MIT OR Apache-2.0 |
 | smol_str | 0.3.7 | MIT OR Apache-2.0 |
 | snafu | 0.8.9 | MIT OR Apache-2.0 |
@@ -290,8 +290,8 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | taffy | 0.15.1 | MIT |
 | tar | 0.4.47 | MIT OR Apache-2.0 |
 | text-size | 1.1.1 | MIT OR Apache-2.0 |
-| thiserror | 2.0.21 | MIT OR Apache-2.0 |
-| thiserror-impl | 2.0.21 | MIT OR Apache-2.0 |
+| thiserror | 2.0.23 | MIT OR Apache-2.0 |
+| thiserror-impl | 2.0.23 | MIT OR Apache-2.0 |
 | tinystr | 0.8.5 | Unicode-3.0 |
 | toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 |
 | toml_edit | 0.25.22+spec-1.1.0 | MIT OR Apache-2.0 |
@@ -348,7 +348,7 @@ standard (KS X 3246 / ISO/IEC 29192-2); no third-party code.
 | zerotrie | 0.2.5 | Unicode-3.0 |
 | zerovec | 0.11.9 | Unicode-3.0 |
 | zerovec-derive | 0.11.7 | Unicode-3.0 |
-| zip | 9.10.0 | MIT |
+| zip | 9.10.1 | MIT |
 | zlib-rs | 0.6.10 | Zlib |
 | zmij | 1.0.23 | MIT |
 | zopfli | 0.8.4 | Apache-2.0 |
