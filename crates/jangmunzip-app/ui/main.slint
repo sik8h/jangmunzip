@@ -842,7 +842,13 @@ export component MainWindow inherits Window {
                             index: self.item;
                             count: root.entries.length;
                             focused: self.item == root.cursor-index;
-                            toggled(i) => { root.entry-toggled(i); }
+                            // 행은 스크롤하면 다른 항목에 다시 쓰이므로, 키보드
+                            // 포커스는 체크박스에 남기지 않고 목록으로 돌린다.
+                            toggled(i) => {
+                                root.cursor-index = i;
+                                list-focus.focus();
+                                root.entry-toggled(i);
+                            }
                             activated(i) => { root.entry-activated(i); }
                             cursor-moved(i) => {
                                 root.cursor-index = i;
