@@ -14,7 +14,7 @@ jangmunzip-core = { path = "../jangmunzip-core" }
 # Minimal Slint: software renderer, no std-widgets image codecs.
 # License: GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 (attribution)
 # OR LicenseRef-Slint-Software-3.0. We use the royalty-free option, which
-# requires an attribution notice in the app/README (TODO before release).
+# requires an attribution badge on the public download page (README.md, README.en.md).
 slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-18",
