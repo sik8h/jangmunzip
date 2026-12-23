@@ -9,10 +9,11 @@ mod dialog;
 slint::include_modules!();
 
 use jangmunzip_core::archive_ops::{
-    collect_inputs, create_archive, create_archive_with_options, detect_format,
-    extract_archive_with_policy, find_conflicts_with_password, is_archive, list_archive,
-    list_archive_with_password, smart_extract, smart_extract_with_password, test_archive,
-    verify_password, ArchiveListing, CreateFormat, CreateOptions, OverwritePolicy, Progress,
+    collect_inputs, create_archive, create_archive_overwriting, create_archive_with_options,
+    detect_format, extract_archive_with_policy, find_conflicts_with_password, is_archive,
+    list_archive, list_archive_with_password, smart_extract, smart_extract_with_password,
+    test_archive, verify_password, ArchiveListing, CreateFormat, CreateOptions, OverwritePolicy,
+    Progress,
 };
 use jangmunzip_core::ArchiveInput;
 use slint::{Color, Model, ModelRc, SharedString, VecModel};
@@ -714,8 +715,8 @@ fn run_extract_selected(
 
 /// Compress start, reading options from the UI properties.
 /// `force_overwrite` is set after the user picks 덮어쓰기 in the
-/// conflict dialog; existing outputs are removed first (regular
-/// files only, never symlinks or directories).
+/// conflict dialog. The old archive is replaced only after the new one
+/// is complete, so a failed or cancelled compression keeps it.
 fn start_compress(
     ui: &MainWindow,
     state: &SharedState,
@@ -756,8 +757,6 @@ fn start_compress(
     } else {
         None
     };
-    ui.set_opt_password_text("".into());
-    ui.set_opt_password_confirm("".into());
     let sources = state.borrow().compress_sources.clone();
     let Some(first_source) = sources.first().cloned() else {
         show_error(ui, "압축할 대상이 없습니다");
@@ -790,57 +789,26 @@ fn start_compress(
     } else {
         output.clone()
     };
-    if first_output.symlink_metadata().is_ok() {
-        if force_overwrite {
-            // Remove existing output volumes (regular files only).
-            let mut removed = true;
-            for cand in [&output, &first_output] {
-                if let Ok(md) = cand.symlink_metadata() {
-                    // Symlinks/dirs are never removed; a failed removal
-                    // of a regular file also blocks the overwrite.
-                    if md.file_type().is_symlink()
-                        || md.is_dir()
-                        || std::fs::remove_file(cand).is_err()
-                    {
-                        removed = false;
-                    }
-                }
-            }
-            if split_size.is_some() {
-                for n in 2..=999 {
-                    let mut os = output.as_os_str().to_owned();
-                    os.push(format!(".{n:03}"));
-                    let vol = PathBuf::from(os);
-                    match vol.symlink_metadata() {
-                        Ok(md) if !md.file_type().is_symlink() && !md.is_dir() => {
-                            let _ = std::fs::remove_file(&vol);
-                        }
-                        _ => break,
-                    }
-                }
-            }
-            if !removed {
-                show_error(ui, "기존 파일을 지울 수 없습니다");
-                return;
-            }
-        } else {
-            ui.set_conflict_title("같은 이름의 파일이 이미 있습니다".into());
-            ui.set_conflict_detail(
-                format!(
-                    "{}\n\n덮어쓰면 기존 파일이 교체됩니다. 건너뛰면 압축하지 않습니다. 기본값은 취소입니다.",
-                    first_output.display()
-                )
-                .into(),
-            );
-            {
-                let mut st = state.borrow_mut();
-                st.pending_conflict = Some(PendingConflict::Compress);
-                st.conflict_return_screen = SCREEN_COMPRESS;
-            }
-            ui.set_screen(SCREEN_CONFLICT);
-            return;
+    if !force_overwrite && first_output.symlink_metadata().is_ok() {
+        ui.set_conflict_title("같은 이름의 파일이 이미 있습니다".into());
+        ui.set_conflict_detail(
+            format!(
+                "{}\n\n덮어쓰면 기존 파일이 교체됩니다. 건너뛰면 압축하지 않습니다. 기본값은 취소입니다.",
+                first_output.display()
+            )
+            .into(),
+        );
+        {
+            let mut st = state.borrow_mut();
+            st.pending_conflict = Some(PendingConflict::Compress);
+            st.conflict_return_screen = SCREEN_COMPRESS;
         }
+        ui.set_screen(SCREEN_CONFLICT);
+        return;
     }
+    // 덮어쓰기 확인 뒤 다시 들어올 때 읽어야 하므로 실제 시작 직전에 비운다.
+    ui.set_opt_password_text("".into());
+    ui.set_opt_password_confirm("".into());
     run_job(
         ui,
         busy,
@@ -856,7 +824,12 @@ fn start_compress(
                 split_size,
                 password,
             };
-            create_archive_with_options(&inputs, &output, fmt, level, &options, cb)
+            let create = if force_overwrite {
+                create_archive_overwriting
+            } else {
+                create_archive_with_options
+            };
+            create(&inputs, &output, fmt, level, &options, cb)
                 .map(|files| {
                     if files.len() > 1 {
                         format!(
