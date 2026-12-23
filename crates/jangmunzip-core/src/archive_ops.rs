@@ -445,8 +445,10 @@ fn egg_volumes(path: &Path) -> Vec<PathBuf> {
         _ => Path::new("."),
     };
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    // Strip ".vol<digits>.egg" to find the base.
-    let lower = name.to_lowercase();
+    // Strip ".vol<digits>.egg" to find the base. ASCII-only lowering keeps
+    // byte offsets valid for `name`: full lowering changes the length of
+    // characters such as 'İ' and would slice out of bounds.
+    let lower = name.to_ascii_lowercase();
     let base = match lower.rfind(".vol") {
         Some(i) if lower.ends_with(".egg") => name[..i].to_string(),
         _ => return vec![path.to_path_buf()],
@@ -656,14 +658,18 @@ fn list_archive_inner(
             .collect(),
         Format::Tar | Format::TarGz | Format::TarBz2 | Format::TarXz | Format::TarZst => {
             let file = File::open(path)?;
+            let packed = file.metadata().map(|m| m.len()).ok();
             let listed = match format {
-                Format::Tar => formats::list_tar(file, &limits()),
-                Format::TarGz => formats::list_tar_gz(file, &limits()),
-                Format::TarBz2 => formats::list_tar_bz2(file, &limits()),
-                Format::TarXz => formats::list_tar_xz(file, &limits()),
-                _ => formats::list_tar_zst(file, &limits()),
+                Format::Tar => formats::list_tar(file, packed, &limits()),
+                Format::TarGz => formats::list_tar_gz(file, packed, &limits()),
+                Format::TarBz2 => formats::list_tar_bz2(file, packed, &limits()),
+                Format::TarXz => formats::list_tar_xz(file, packed, &limits()),
+                _ => formats::list_tar_zst(file, packed, &limits()),
             }
-            .map_err(|e| other_err(e.to_string()))?;
+            .map_err(|e| match e {
+                formats::Error::Bomb(m) => Error::Bomb(m),
+                other => other_err(other.to_string()),
+            })?;
             listed.into_iter().map(convert).collect()
         }
         f if f.is_single_file() => {
@@ -719,6 +725,14 @@ fn convert(e: formats::ListedEntry) -> ListedEntry {
         is_symlink: e.is_symlink,
         modified: String::new(),
     }
+}
+
+/// True for a folder entry naming the archive root itself (`./`), which
+/// `tar -C dir -cf x.tar .` writes first. There is nothing to create.
+fn is_root_dir_entry(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(['/', '\\'])
+        && name.split(['/', '\\']).all(|p| p.is_empty() || p == ".")
 }
 
 fn wanted(selected: Option<&[String]>, name: &str) -> bool {
@@ -873,15 +887,25 @@ pub fn extract_archive_with_policy(
     let zone = motw::archive_zone_id(path);
     let resolved = resolve_password(path, password);
     let password = resolved.as_deref();
-    let extracted = if let Some(joined) = join_split_volumes(path)? {
-        extract_archive_inner(&joined.path, dest, selected, password, policy, progress)?
-    } else {
-        extract_archive_inner(path, dest, selected, password, policy, progress)?
-    };
+    let joined = join_split_volumes(path)?;
+    let source = joined.as_ref().map_or(path, |j| j.path.as_path());
+    let mut replaced: Vec<PathBuf> = Vec::new();
+    let result = extract_archive_inner(
+        source,
+        dest,
+        selected,
+        password,
+        policy,
+        progress,
+        &mut replaced,
+    );
     if let Some(zone) = zone {
-        motw::propagate_zone(zone, &extracted);
+        // A failed or cancelled run removes the new files it created, but
+        // files it already replaced stay on disk with archive content and
+        // need the stamp just as much.
+        motw::propagate_zone(zone, result.as_ref().unwrap_or(&replaced));
     }
-    Ok(extracted)
+    result
 }
 
 /// Result of a full integrity test: every entry decoded cleanly.
@@ -932,6 +956,9 @@ pub fn test_archive(
     })
 }
 
+/// `replaced` collects existing files whose content was swapped for an
+/// archive entry. They survive a later failure, so the caller sees them
+/// even when this returns an error.
 fn extract_archive_inner(
     path: &Path,
     dest: &Path,
@@ -939,6 +966,7 @@ fn extract_archive_inner(
     password: Option<&str>,
     policy: OverwritePolicy,
     progress: ProgressFn,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let listing = list_archive_with_password(path, password)?;
     let total_bytes: u64 = listing
@@ -985,6 +1013,7 @@ fn extract_archive_inner(
             &mut guard,
             &mut created_files,
             &mut created_dirs,
+            replaced,
         ),
         Format::SevenZ => extract_7z_sel(
             path,
@@ -997,6 +1026,7 @@ fn extract_archive_inner(
             &mut guard,
             &mut created_files,
             &mut created_dirs,
+            replaced,
         ),
         Format::Alz | Format::Egg => extract_alz_egg_sel(
             path,
@@ -1010,6 +1040,7 @@ fn extract_archive_inner(
             &mut guard,
             &mut created_files,
             &mut created_dirs,
+            replaced,
         ),
         f if f.is_single_file() => {
             let out = enclosed_path(dest, &single_entry_name(path))?;
@@ -1040,6 +1071,7 @@ fn extract_archive_inner(
                             cleanup_created(&created_files, &created_dirs);
                             return Err(e);
                         }
+                        replaced.push(out.clone());
                     }
                     n
                 }
@@ -1067,6 +1099,7 @@ fn extract_archive_inner(
             progress,
             &mut created_files,
             &mut created_dirs,
+            replaced,
         ),
     };
     let extracted = match extracted {
@@ -1094,6 +1127,7 @@ fn copy_with_progress(
     guard: &mut WriteGuard,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<bool> {
     ensure_parent_dirs(dest, out_path, created_dirs)?;
     let action = prepare_target(out_path, policy)?;
@@ -1150,7 +1184,11 @@ fn copy_with_progress(
                 // A completed replacement is not partial-result
                 // cleanup material: deleting it on a later failure
                 // would lose both the original and the new file.
-                replace_file(&write_target, out_path)?;
+                if let Err(e) = replace_file(&write_target, out_path) {
+                    let _ = std::fs::remove_file(&write_target);
+                    return Err(e);
+                }
+                replaced.push(out_path.to_path_buf());
             }
             Ok(true)
         }
@@ -1193,6 +1231,7 @@ fn extract_zip_sel(
     guard: &mut WriteGuard,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let file = File::open(path)?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| Error::Zip(e.to_string()))?;
@@ -1222,8 +1261,12 @@ fn extract_zip_sel(
         {
             return Err(Error::UnsafePath(format!("symlink entry: {name}")));
         }
+        let is_dir = name.ends_with('/') || name.ends_with('\\');
+        if is_dir && is_root_dir_entry(&name) {
+            continue;
+        }
         let out_path = enclosed_path(dest, &name)?;
-        if name.ends_with('/') || name.ends_with('\\') {
+        if is_dir {
             ensure_entry_dir(dest, &out_path, created_dirs)?;
             continue;
         }
@@ -1238,6 +1281,7 @@ fn extract_zip_sel(
             guard,
             created_files,
             created_dirs,
+            replaced,
         )
         .map_err(|e| match e {
             // WinZip AES: the 2-byte verification value can pass by
@@ -1271,6 +1315,7 @@ fn extract_7z_sel(
     guard: &mut WriteGuard,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let pw = match password {
         Some(pw) => sevenz_rust2::Password::new(pw),
@@ -1311,6 +1356,9 @@ fn extract_7z_sel(
             }
             return Ok(true);
         }
+        if entry.is_directory && is_root_dir_entry(&name) {
+            return Ok(true);
+        }
         match enclosed_path(&dest_buf, &name) {
             Ok(out_path) => {
                 if entry.has_windows_attributes && entry.windows_attributes & 0x400 != 0 {
@@ -1336,6 +1384,7 @@ fn extract_7z_sel(
                     guard,
                     created_files,
                     created_dirs,
+                    replaced,
                 ) {
                     Ok(wrote) => {
                         prog.done_entries += 1;
@@ -1376,6 +1425,7 @@ fn extract_alz_egg_sel(
     guard: &mut WriteGuard,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let archive = parse_alz_egg(path, format)?;
     // Solid EGG decompresses the whole block for any entry, including
@@ -1407,8 +1457,12 @@ fn extract_alz_egg_sel(
         if !wanted(selected, &entry.name) {
             continue;
         }
+        let is_dir = entry.name.ends_with('/') || entry.name.ends_with('\\');
+        if is_dir && is_root_dir_entry(&entry.name) {
+            continue;
+        }
         let out_path = enclosed_path(dest, &entry.name)?;
-        if entry.name.ends_with('/') || entry.name.ends_with('\\') {
+        if is_dir {
             ensure_entry_dir(dest, &out_path, created_dirs)?;
             continue;
         }
@@ -1455,7 +1509,11 @@ fn extract_alz_egg_sel(
             return Err(e);
         }
         if action == TargetAction::Replace {
-            replace_file(&write_target, &out_path)?;
+            if let Err(e) = replace_file(&write_target, &out_path) {
+                let _ = std::fs::remove_file(&write_target);
+                return Err(e);
+            }
+            replaced.push(out_path.clone());
         }
         prog.done_bytes += data.len() as u64;
         prog.done_entries += 1;
@@ -1483,6 +1541,7 @@ fn extract_formats_sel(
     progress: ProgressFn,
     created_files: &mut Vec<PathBuf>,
     created_dirs: &mut Vec<PathBuf>,
+    replaced: &mut Vec<PathBuf>,
 ) -> Result<Vec<PathBuf>> {
     let packed = std::fs::metadata(path).map(|m| m.len()).ok();
     let dest_buf = dest.to_path_buf();
@@ -1507,6 +1566,9 @@ fn extract_formats_sel(
                         other => formats::Error::Callback(other.to_string()),
                     }
                 };
+                if meta.is_dir && is_root_dir_entry(&name) {
+                    return Ok(formats::EntryDisposition::Skip);
+                }
                 let target = enclosed_path(&dest_buf, &name).map_err(encode)?;
                 if meta.is_dir {
                     ensure_entry_dir(&dest_buf, &target, created_dirs).map_err(encode)?;
@@ -1630,6 +1692,7 @@ fn extract_formats_sel(
         {
             Some((temp, target)) => {
                 replace_file(temp, target)?;
+                replaced.push(target.clone());
                 target.clone()
             }
             None => entry.written_path.clone(),
@@ -1661,7 +1724,14 @@ pub fn smart_extract_with_password(
 ) -> Result<(PathBuf, Vec<PathBuf>, Vec<String>)> {
     let resolved = resolve_password(path, password);
     let password = resolved.as_deref();
+    if !progress(&Progress::default()) {
+        return Err(cancelled());
+    }
     let listing = list_archive_with_password(path, password)?;
+    // Listing a large archive takes a while; honour a cancel before planning.
+    if !progress(&Progress::default()) {
+        return Err(cancelled());
+    }
     // A bare relative file name ("big.zip") has parent "" — normalize
     // to "." or ensure_dest_dir("") fails with ENOENT.
     let parent = match path.parent() {
@@ -1878,17 +1948,57 @@ pub fn create_archive_with_options(
     options: &CreateOptions,
     progress: ProgressFn,
 ) -> Result<Vec<PathBuf>> {
+    create_archive_impl(inputs, output, format, level, options, false, progress)
+}
+
+/// Like [`create_archive_with_options`], but replaces existing output (the
+/// user confirmed the overwrite). The old archive stays untouched until
+/// the new one is completely written next to it, so a failed or cancelled
+/// compression never loses it. Symlinks and folders are never replaced.
+///
+/// For split output, the old volume set (`.001`, `.002`, … up to the first
+/// gap) is replaced as a whole; an unsplit file of the same base name is
+/// left alone.
+pub fn create_archive_overwriting(
+    inputs: &[ArchiveInput],
+    output: &Path,
+    format: CreateFormat,
+    level: i32,
+    options: &CreateOptions,
+    progress: ProgressFn,
+) -> Result<Vec<PathBuf>> {
+    create_archive_impl(inputs, output, format, level, options, true, progress)
+}
+
+fn create_archive_impl(
+    inputs: &[ArchiveInput],
+    output: &Path,
+    format: CreateFormat,
+    level: i32,
+    options: &CreateOptions,
+    overwrite: bool,
+    progress: ProgressFn,
+) -> Result<Vec<PathBuf>> {
     // M7: output name sanitization + no overwrite. The archive is
     // written to a unique temp sibling and published by hard link,
-    // which fails instead of replacing an existing file.
+    // which fails instead of replacing an existing file. With
+    // `overwrite`, the finished temp file is renamed over the old one.
     let out_name = output
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     validate_output_name(&out_name)?;
-    if output.symlink_metadata().is_ok() {
-        return Err(Error::AlreadyExists(output.display().to_string()));
-    }
+    let old_volumes = if !overwrite {
+        if output.symlink_metadata().is_ok() {
+            return Err(Error::AlreadyExists(output.display().to_string()));
+        }
+        Vec::new()
+    } else if options.split_size.is_some() {
+        existing_volumes(output)?
+    } else {
+        replaceable_file(output)?;
+        Vec::new()
+    };
     for input in inputs {
         for part in input.name.replace('\\', "/").split('/') {
             if !part.is_empty() && part != "." {
@@ -1947,15 +2057,123 @@ pub fn create_archive_with_options(
     );
     match result {
         Ok(()) => match options.split_size {
-            None => publish_no_overwrite(&temp_output, output).map(|_| vec![output.to_path_buf()]),
+            None => {
+                let published = if overwrite {
+                    publish_over_existing(&temp_output, output)
+                } else {
+                    publish_no_overwrite(&temp_output, output)
+                };
+                published.map(|_| vec![output.to_path_buf()])
+            }
             Some(size) => {
-                let volumes = publish_split_volumes(&temp_output, output, size, progress);
+                let volumes = if old_volumes.is_empty() {
+                    publish_split_volumes(&temp_output, output, size, progress)
+                } else {
+                    replace_split_volumes(&temp_output, output, size, &old_volumes, progress)
+                };
                 let _ = std::fs::remove_file(&temp_output);
                 volumes
             }
         },
         Err(e) => {
             let _ = std::fs::remove_file(&temp_output);
+            Err(e)
+        }
+    }
+}
+
+/// True when a regular file that may be replaced exists at `path`, false
+/// when nothing does. A symlink or folder is refused.
+fn replaceable_file(path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(Error::Io(e)),
+        Ok(md) if md.is_file() => Ok(true),
+        Ok(_) => Err(Error::UnsafePath(path.display().to_string())),
+    }
+}
+
+/// Swap the finished temp archive in over `output`. Both are in the same
+/// folder, so this is a plain rename; on failure the old file is intact.
+fn publish_over_existing(temp: &Path, output: &Path) -> Result<()> {
+    let result = match replaceable_file(output) {
+        Ok(true) => std::fs::rename(temp, output).map_err(Error::Io),
+        Ok(false) => publish_no_overwrite(temp, output),
+        Err(e) => Err(e),
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(temp);
+    }
+    result
+}
+
+/// `output` + `.NNN` (1-based volume number).
+fn split_volume_path(output: &Path, number: u64) -> PathBuf {
+    let mut os = output.as_os_str().to_owned();
+    os.push(format!(".{number:03}"));
+    PathBuf::from(os)
+}
+
+/// Existing volumes of `output` from `.001` up to the first gap.
+fn existing_volumes(output: &Path) -> Result<Vec<PathBuf>> {
+    let mut volumes = Vec::new();
+    for number in 1..=999 {
+        let volume = split_volume_path(output, number);
+        if !replaceable_file(&volume)? {
+            break;
+        }
+        volumes.push(volume);
+    }
+    Ok(volumes)
+}
+
+/// Replace the volume set `old` with a new one. New volumes are written
+/// under a temp name first; then the old ones are moved aside, the new
+/// ones moved in, and only after that the old ones deleted. Any failure
+/// before the end puts the old set back.
+fn replace_split_volumes(
+    temp_archive: &Path,
+    output: &Path,
+    split_size: u64,
+    old: &[PathBuf],
+    progress: ProgressFn,
+) -> Result<Vec<PathBuf>> {
+    let staged_base = unique_temp_sibling(output);
+    let staged = publish_split_volumes(temp_archive, &staged_base, split_size, progress)?;
+    let targets: Vec<PathBuf> = (1..=staged.len() as u64)
+        .map(|number| split_volume_path(output, number))
+        .collect();
+    let backup_base = unique_temp_sibling(output);
+    // (current place, original place) of everything moved so far.
+    let mut backups: Vec<(PathBuf, PathBuf)> = Vec::new();
+    let mut published: Vec<PathBuf> = Vec::new();
+    let result = (|| -> Result<()> {
+        for (i, volume) in old.iter().enumerate() {
+            let backup = split_volume_path(&backup_base, i as u64 + 1);
+            std::fs::rename(volume, &backup)?;
+            backups.push((backup, volume.clone()));
+        }
+        for (from, to) in staged.iter().zip(&targets) {
+            // Fails instead of replacing a stray volume past the old set.
+            publish_no_overwrite(from, to)?;
+            published.push(to.clone());
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            for (backup, _) in &backups {
+                let _ = std::fs::remove_file(backup);
+            }
+            Ok(targets)
+        }
+        Err(e) => {
+            for file in published.iter().chain(&staged) {
+                let _ = std::fs::remove_file(file);
+            }
+            for (backup, original) in &backups {
+                let _ = std::fs::rename(backup, original);
+            }
             Err(e)
         }
     }
@@ -1977,11 +2195,7 @@ fn publish_split_volumes(
             "분할 볼륨이 999개를 넘습니다 ({count}개). 분할 크기를 키워 주세요"
         )));
     }
-    let volume_path = |i: u64| -> PathBuf {
-        let mut os = output.as_os_str().to_owned();
-        os.push(format!(".{:03}", i + 1));
-        PathBuf::from(os)
-    };
+    let volume_path = |i: u64| split_volume_path(output, i + 1);
     for i in 0..count {
         let vol = volume_path(i);
         if vol.symlink_metadata().is_ok() {

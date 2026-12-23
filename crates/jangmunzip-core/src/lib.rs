@@ -484,7 +484,10 @@ pub fn replace_file(temp: &std::path::Path, output: &std::path::Path) -> Result<
     })();
     match staged {
         Ok(()) => {
-            std::fs::rename(&sibling, output)?;
+            if let Err(e) = std::fs::rename(&sibling, output) {
+                let _ = std::fs::remove_file(&sibling);
+                return Err(Error::Io(e));
+            }
             let _ = std::fs::remove_file(temp);
             Ok(())
         }

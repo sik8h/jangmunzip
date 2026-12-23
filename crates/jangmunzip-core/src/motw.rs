@@ -213,7 +213,42 @@ const EXECUTABLE_EXTENSIONS: &[&str] = &[
     "mau",
     "mav",
     "maw",
+    // Legacy / add-in Office formats, OneNote sections (a common macro
+    // replacement carrier) and Hancom Office documents.
+    "dot",
+    "wbk",
+    "xla",
+    "xlm",
+    "xlt",
+    "xlw",
+    "pot",
+    "ppa",
+    "pps",
+    "ppsx",
+    "pub",
+    "one",
+    "onepkg",
+    "hwp",
+    "hwpx",
+    "hwt",
+    "hml",
+    "cell",
+    "show",
+    // Windows Sandbox configuration: runs a logon command when opened.
+    "wsb",
+    // Short names of compressed tar archives.
+    "tbz",
+    "tbz2",
+    "txz",
+    "tzst",
+    "lha",
 ];
+
+/// Split archive volume (`name.7z.001`). Volumes are nested archives too:
+/// opening one reassembles the set, and the zone is read from that volume.
+fn is_split_volume_extension(ext: &str) -> bool {
+    ext.len() == 3 && ext.bytes().all(|b| b.is_ascii_digit()) && ext != "000"
+}
 
 /// True if `path` names a file type that should inherit the archive's
 /// Mark of the Web. Extension match is case-insensitive; a trailing
@@ -235,9 +270,10 @@ pub fn is_executable_path(path: &Path) -> bool {
     let Some((_, ext)) = name.rsplit_once('.') else {
         return false;
     };
-    EXECUTABLE_EXTENSIONS
-        .iter()
-        .any(|e| ext.eq_ignore_ascii_case(e))
+    is_split_volume_extension(ext)
+        || EXECUTABLE_EXTENSIONS
+            .iter()
+            .any(|e| ext.eq_ignore_ascii_case(e))
 }
 
 /// Parse a `Zone.Identifier` stream body and return its zone id

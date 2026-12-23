@@ -64,3 +64,60 @@ fn extract_propagates_zone_to_executables() {
     .is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Cancelling (or failing) after some files were already replaced must
+/// still stamp those: they stay on disk with content from the archive.
+#[test]
+fn cancelled_overwrite_keeps_and_stamps_replaced_files() {
+    use jangmunzip_core::archive_ops::{extract_archive_with_policy, OverwritePolicy};
+    use jangmunzip_core::zip_ops::create_zip;
+    use jangmunzip_core::ArchiveInput;
+
+    let dir = std::env::temp_dir().join(format!("jangmunzip-motw-partial-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let out = dir.join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    let src = dir.join("src.bin");
+    std::fs::write(&src, b"new").unwrap();
+    let zip_path = dir.join("dl.zip");
+    create_zip(
+        &[
+            ArchiveInput::new("first.exe", src.clone()),
+            ArchiveInput::new("second.exe", src),
+        ],
+        &zip_path,
+    )
+    .unwrap();
+    #[cfg(windows)]
+    std::fs::write(
+        format!("{}:Zone.Identifier", zip_path.display()),
+        "[ZoneTransfer]\r\nZoneId=3\r\n",
+    )
+    .unwrap();
+    std::fs::write(out.join("first.exe"), b"old").unwrap();
+    std::fs::write(out.join("second.exe"), b"old").unwrap();
+
+    // Cancel as soon as the first entry is finished.
+    let result = extract_archive_with_policy(
+        &zip_path,
+        &out,
+        None,
+        None,
+        OverwritePolicy::Overwrite,
+        &mut |p| p.done_entries < 1,
+    );
+    assert!(result.is_err());
+    assert_eq!(std::fs::read(out.join("first.exe")).unwrap(), b"new");
+    assert_eq!(std::fs::read(out.join("second.exe")).unwrap(), b"old");
+    #[cfg(windows)]
+    {
+        let zone = |name: &str| {
+            std::fs::read(format!("{}:Zone.Identifier", out.join(name).display()))
+                .ok()
+                .and_then(|s| parse_zone_id(&s))
+        };
+        assert_eq!(zone("first.exe"), Some(3));
+        assert_eq!(zone("second.exe"), None);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
