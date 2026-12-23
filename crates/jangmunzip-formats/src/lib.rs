@@ -655,8 +655,25 @@ struct StreamCapReader<R: Read> {
 
 impl<R: Read> StreamCapReader<R> {
     fn new(inner: R, limits: &Limits) -> Self {
-        let allowance = limits
-            .max_total_bytes
+        Self::with_payload_cap(inner, limits.max_total_bytes, limits)
+    }
+
+    /// Listing cap: extraction refuses payloads past the ratio limit, so
+    /// a listing never needs to decompress further than that either (same
+    /// 1 MiB floor as [`check_declared`]).
+    fn for_listing(inner: R, compressed_size: Option<u64>, limits: &Limits) -> Self {
+        let payload = match compressed_size {
+            Some(comp) => comp
+                .saturating_mul(limits.max_ratio)
+                .max(1024 * 1024)
+                .min(limits.max_total_bytes),
+            None => limits.max_total_bytes,
+        };
+        Self::with_payload_cap(inner, payload, limits)
+    }
+
+    fn with_payload_cap(inner: R, payload: u64, limits: &Limits) -> Self {
+        let allowance = payload
             .saturating_add((limits.max_entries as u64).saturating_mul(4096))
             .saturating_add(64 * 1024);
         Self {
@@ -1462,9 +1479,21 @@ pub struct ListedEntry {
     pub is_symlink: bool,
 }
 
-pub fn list_tar<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
-    let mut archive = tar::Archive::new(StreamCapReader::new(reader, limits));
+/// TAR 목록. 목록만 봐도 스트림 전체를 풀어야 하므로 `compressed_size`를
+/// 알면 해제와 같은 상한(전체·비율)을 목록 단계에서 먼저 적용한다. 어차피
+/// 해제가 거부될 폭탄을 데이터까지 풀며 오래 멈추지 않고 바로 끊는다.
+pub fn list_tar<R: Read>(
+    reader: R,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+) -> Result<Vec<ListedEntry>> {
+    let mut archive = tar::Archive::new(StreamCapReader::for_listing(
+        reader,
+        compressed_size,
+        limits,
+    ));
     let mut out = Vec::new();
+    let mut declared_total = 0u64;
     let entries = archive.entries().map_err(|e| tar_err("tar entries", e))?;
     for entry in entries {
         let entry = entry.map_err(|e| tar_err("tar entry", e))?;
@@ -1472,9 +1501,13 @@ pub fn list_tar<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>>
             return Err(Error::Bomb("entry count exceeds limit".into()));
         }
         let kind = entry.header().entry_type();
+        let size = entry.header().size().unwrap_or(0);
+        // 다음 항목으로 넘어가며 이 항목 데이터를 풀기 전에 검사한다.
+        declared_total = declared_total.saturating_add(size);
+        check_declared(compressed_size, declared_total, limits)?;
         out.push(ListedEntry {
             name: String::from_utf8_lossy(&entry.path_bytes()).into_owned(),
-            size: entry.header().size().unwrap_or(0),
+            size,
             packed_size: None,
             is_dir: kind.is_dir(),
             is_symlink: kind.is_symlink() || kind.is_hard_link(),
@@ -1483,22 +1516,43 @@ pub fn list_tar<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>>
     Ok(out)
 }
 
-pub fn list_tar_gz<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
-    list_tar(flate2::read::MultiGzDecoder::new(reader), limits)
-}
-pub fn list_tar_bz2<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
-    list_tar(bzip2::read::BzDecoder::new(reader), limits)
-}
-pub fn list_tar_xz<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
+pub fn list_tar_gz<R: Read>(
+    reader: R,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+) -> Result<Vec<ListedEntry>> {
     list_tar(
-        lzma_rust2::XzReader::new_mem_limit(reader, true, 512 * 1024),
+        flate2::read::MultiGzDecoder::new(reader),
+        compressed_size,
         limits,
     )
 }
-pub fn list_tar_zst<R: Read>(reader: R, limits: &Limits) -> Result<Vec<ListedEntry>> {
+pub fn list_tar_bz2<R: Read>(
+    reader: R,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+) -> Result<Vec<ListedEntry>> {
+    list_tar(bzip2::read::BzDecoder::new(reader), compressed_size, limits)
+}
+pub fn list_tar_xz<R: Read>(
+    reader: R,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+) -> Result<Vec<ListedEntry>> {
+    list_tar(
+        lzma_rust2::XzReader::new_mem_limit(reader, true, 512 * 1024),
+        compressed_size,
+        limits,
+    )
+}
+pub fn list_tar_zst<R: Read>(
+    reader: R,
+    compressed_size: Option<u64>,
+    limits: &Limits,
+) -> Result<Vec<ListedEntry>> {
     let decoder = ruzstd::decoding::StreamingDecoder::new(reader)
         .map_err(|e| Error::Format(format!("zstd: {e:?}")))?;
-    list_tar(decoder, limits)
+    list_tar(decoder, compressed_size, limits)
 }
 
 pub fn list_rar(archive_path: &Path, limits: &Limits) -> Result<Vec<ListedEntry>> {

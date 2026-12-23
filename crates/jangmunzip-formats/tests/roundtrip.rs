@@ -400,14 +400,14 @@ fn bomb_ratio_and_total_rejected() {
 #[test]
 fn list_tar_and_rar() {
     let bytes = make_tar();
-    let listed = list_tar(bytes.as_slice(), &Limits::default()).unwrap();
+    let listed = list_tar(bytes.as_slice(), None, &Limits::default()).unwrap();
     assert_eq!(listed.len(), 3);
     assert!(listed.iter().any(|e| e.name == "문서.txt" && e.size > 0));
     let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
     enc.write_all(&bytes).unwrap();
     let gz = enc.finish().unwrap();
     assert_eq!(
-        list_tar_gz(gz.as_slice(), &Limits::default())
+        list_tar_gz(gz.as_slice(), Some(gz.len() as u64), &Limits::default())
             .unwrap()
             .len(),
         3
@@ -425,7 +425,7 @@ fn review20261220_tar_listing_stream_capped() {
         ..Limits::default()
     };
     assert!(matches!(
-        list_tar(bytes.as_slice(), &limits),
+        list_tar(bytes.as_slice(), None, &limits),
         Err(Error::Bomb(_))
     ));
     let dir = tmp("tar-stream-cap");
@@ -433,6 +433,53 @@ fn review20261220_tar_listing_stream_capped() {
         extract_tar(bytes.as_slice(), &dir.join("out"), None, &limits),
         Err(Error::Bomb(_))
     ));
+}
+
+/// 읽힌 바이트를 세는 0 스트림: tar 헤더 하나 뒤로 끝없이 0을 낸다.
+struct CountingZeros<'a> {
+    head: &'a [u8],
+    read: &'a std::cell::Cell<u64>,
+}
+
+impl std::io::Read for CountingZeros<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = if self.head.is_empty() {
+            buf.fill(0);
+            buf.len()
+        } else {
+            std::io::Read::read(&mut self.head, buf)?
+        };
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+#[test]
+fn tar_listing_stops_at_ratio_before_reading_payload() {
+    // 작은 압축 파일이 4GiB 항목을 선언하면, 목록을 읽을 때 데이터를
+    // 풀지 않고 헤더에서 바로 끊어야 한다(열기 화면 멈춤 방지).
+    let mut header = tar::Header::new_gnu();
+    header.set_path("zeros.bin").unwrap();
+    header.set_size(4 * 1024 * 1024 * 1024);
+    header.set_mode(0o644);
+    header.set_cksum();
+    let read = std::cell::Cell::new(0u64);
+    let reader = CountingZeros {
+        head: header.as_bytes(),
+        read: &read,
+    };
+    let result = list_tar(reader, Some(100_000), &Limits::default());
+    assert!(matches!(result, Err(Error::Bomb(_))), "{result:?}");
+    assert!(read.get() < 1024 * 1024, "read {} bytes", read.get());
+
+    // 비율 안의 정상 고압축 tar.gz는 그대로 나열된다.
+    let data = vec![0u8; 900 * 1024];
+    let bytes = make_tar_entries(&[("zeros.bin", &data)]);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    enc.write_all(&bytes).unwrap();
+    let gz = enc.finish().unwrap();
+    let listed = list_tar_gz(gz.as_slice(), Some(gz.len() as u64), &Limits::default()).unwrap();
+    assert_eq!(listed.len(), 1);
 }
 
 #[test]

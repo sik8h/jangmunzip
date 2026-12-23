@@ -266,3 +266,179 @@ fn lane11_tar_selected_extract_direct_with_policies() {
     assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
     assert!(!dest.join("b.txt").exists());
 }
+
+/// Names left in `dir`, sorted: catches leaked temp or backup files.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+fn volume(output: &Path, n: usize) -> PathBuf {
+    PathBuf::from(format!("{}.{n:03}", output.display()))
+}
+
+#[test]
+fn overwriting_create_keeps_old_archive_until_done() {
+    // 덮어쓰기 압축이 실패하거나 취소되면 원래 파일이 그대로 남아야 한다.
+    let dir = tmp("create-overwrite");
+    let folder = make_folder(&dir);
+    let inputs = collect_inputs(&folder).unwrap();
+    let out_dir = dir.join("결과");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    for (name, format) in [("a.zip", CreateFormat::Zip), ("a.7z", CreateFormat::SevenZ)] {
+        let out = out_dir.join(name);
+        std::fs::write(&out, b"old archive").unwrap();
+        let options = CreateOptions::default();
+
+        // 확인 없는 경로는 여전히 거부한다.
+        assert!(
+            create_archive_with_options(&inputs, &out, format, 0, &options, &mut |_| true).is_err()
+        );
+
+        let mut calls = 0;
+        let cancelled = create_archive_overwriting(&inputs, &out, format, 0, &options, &mut |_| {
+            calls += 1;
+            calls < 3
+        });
+        assert!(cancelled.is_err());
+        assert_eq!(std::fs::read(&out).unwrap(), b"old archive");
+
+        let mut broken = inputs.clone();
+        broken[1].source = dir.join("없는 파일");
+        assert!(
+            create_archive_overwriting(&broken, &out, format, 0, &options, &mut |_| true).is_err()
+        );
+        assert_eq!(std::fs::read(&out).unwrap(), b"old archive");
+        assert_eq!(names(&out_dir), [name]);
+
+        let files =
+            create_archive_overwriting(&inputs, &out, format, 0, &options, &mut |_| true).unwrap();
+        assert_eq!(files, std::slice::from_ref(&out));
+        assert_eq!(list_archive(&out).unwrap().entries.len(), 2);
+        assert_eq!(names(&out_dir), [name]);
+        std::fs::remove_file(&out).unwrap();
+    }
+
+    // 폴더는 절대 교체하지 않는다.
+    let out = out_dir.join("folder.zip");
+    std::fs::create_dir(&out).unwrap();
+    let options = CreateOptions::default();
+    assert!(
+        create_archive_overwriting(&inputs, &out, CreateFormat::Zip, 0, &options, &mut |_| true)
+            .is_err()
+    );
+    assert!(out.is_dir());
+}
+
+#[test]
+fn overwriting_split_create_swaps_the_whole_set() {
+    let dir = tmp("create-overwrite-split");
+    let src = dir.join("자료.bin");
+    let mut x = 7u32;
+    let data: Vec<u8> = (0..20_000)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            x as u8
+        })
+        .collect();
+    std::fs::write(&src, data).unwrap();
+    let inputs = collect_inputs(&src).unwrap();
+    let out_dir = dir.join("결과");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let out = out_dir.join("a.zip");
+    let options = CreateOptions {
+        split_size: Some(8 * 1024),
+        password: None,
+    };
+    // 이전 볼륨이 더 많아도 남는 볼륨 없이 통째로 바뀌어야 한다.
+    for n in 1..=5 {
+        std::fs::write(volume(&out, n), format!("old {n}")).unwrap();
+    }
+    let assert_old = || {
+        for n in 1..=5 {
+            assert_eq!(
+                std::fs::read(volume(&out, n)).unwrap(),
+                format!("old {n}").as_bytes()
+            );
+        }
+        assert_eq!(names(&out_dir).len(), 5);
+    };
+
+    // 볼륨을 나눠 쓰는 도중(두 번째 진행 단계) 취소.
+    let mut restarted = false;
+    let mut last = 0;
+    let cancelled =
+        create_archive_overwriting(&inputs, &out, CreateFormat::Zip, 0, &options, &mut |p| {
+            restarted |= p.done_bytes < last;
+            last = p.done_bytes;
+            !restarted
+        });
+    assert!(cancelled.is_err());
+    assert!(restarted, "cancel must hit the volume-writing stage");
+    assert_old();
+
+    let files =
+        create_archive_overwriting(&inputs, &out, CreateFormat::Zip, 0, &options, &mut |_| true)
+            .unwrap();
+    assert!((2..5).contains(&files.len()), "{files:?}");
+    assert_eq!(files[0], volume(&out, 1));
+    assert_eq!(names(&out_dir).len(), files.len());
+    assert_eq!(list_archive(&files[0]).unwrap().entries.len(), 1);
+}
+
+#[test]
+fn dot_slash_tar_smart_extracts() {
+    // `tar -C 폴더 -cf 묶음.tar .` 모양: 루트 `./` 항목과 `./` 접두사.
+    let dir = tmp("dot-slash");
+    let mut bytes = Vec::new();
+    for (name, kind, data) in [
+        ("./", b'5', &b""[..]),
+        ("./a.txt", b'0', &b"alpha"[..]),
+        ("./sub/", b'5', &b""[..]),
+        ("./sub/b.txt", b'0', &b"beta"[..]),
+    ] {
+        // tar::Builder는 `./`를 정규화하므로 헤더를 직접 쓴다.
+        let mut header = [0u8; 512];
+        header[..name.len()].copy_from_slice(name.as_bytes());
+        header[100..107].copy_from_slice(b"0000644");
+        header[108..115].copy_from_slice(b"0000000");
+        header[116..123].copy_from_slice(b"0000000");
+        header[124..135].copy_from_slice(format!("{:011o}", data.len()).as_bytes());
+        header[136..147].copy_from_slice(b"00000000000");
+        header[148..156].fill(b' ');
+        header[156] = kind;
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        let sum: u32 = header.iter().map(|b| u32::from(*b)).sum();
+        header[148..155].copy_from_slice(format!("{sum:06o}\0").as_bytes());
+        bytes.extend_from_slice(&header);
+        bytes.extend_from_slice(data);
+        bytes.resize(bytes.len().next_multiple_of(512), 0);
+    }
+    bytes.resize(bytes.len() + 1024, 0);
+    let archive = dir.join("묶음.tar");
+    std::fs::write(&archive, bytes).unwrap();
+
+    let (dest, files, _) = smart_extract(&archive, &mut |_| true).unwrap();
+    assert_eq!(dest, dir.join("묶음"));
+    assert_eq!(files.len(), 2);
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(std::fs::read(dest.join("sub/b.txt")).unwrap(), b"beta");
+}
+
+#[test]
+fn archive_names_with_length_changing_lowercase_do_not_panic() {
+    // 'İ'는 소문자가 되면 바이트가 늘고, 켈빈 'K'는 줄어든다.
+    let dir = tmp("special-names");
+    for name in ["İİİİ.vol1.egg", "\u{212A}\u{212A}한글.vol1.EGG"] {
+        let path = dir.join(name);
+        std::fs::write(&path, b"not an archive").unwrap();
+        assert!(list_archive(&path).is_err(), "{name}");
+        assert!(smart_extract(&path, &mut |_| true).is_err(), "{name}");
+    }
+}

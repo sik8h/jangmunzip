@@ -137,10 +137,9 @@ pub fn decompress_limited(input: &[u8], max_output: usize) -> Result<(Vec<u8>, u
         if uncomp > max_output.saturating_sub(out.len()) {
             return Err(Error::OutputTooLarge);
         }
-        // The decode buffer below is sized from the claimed block size
-        // before any byte is validated, so a tiny corrupt block claiming
-        // gigabytes would force that allocation (fuzz OOM 2026-12-21).
-        // Cap claimed expansion at 1000x the compressed block, with a
+        // A tiny corrupt block claiming gigabytes must not get far (fuzz
+        // OOM 2026-12-21). decode_block grows the output only as bytes
+        // decode; on top of that, cap claimed expansion at 1000x the compressed block, with a
         // 1 MiB floor so small highly-compressible blocks still pass.
         if uncomp > 1024 * 1024 && uncomp > comp.saturating_mul(1000) {
             return Err(Error::OutputTooLarge);
@@ -155,8 +154,7 @@ pub fn decompress_limited(input: &[u8], max_output: usize) -> Result<(Vec<u8>, u
             if comp == 0 || uncomp == 0 {
                 return Err(Error::BadBlockSize);
             }
-            out.resize(start + uncomp, 0);
-            dec::decode_block(block, &mut out[start..])?;
+            dec::decode_block(block, &mut out, uncomp)?;
         }
         if x86_filter {
             x86_filter_decode(&mut out[start..]);

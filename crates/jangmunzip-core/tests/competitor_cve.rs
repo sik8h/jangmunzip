@@ -81,13 +81,33 @@ fn motw_covers_active_content_extensions() {
         "inner.alz",
         "inner.tar",
         "inner.tgz",
+        "inner.tbz2",
+        "inner.txz",
+        "inner.7z.001",
+        "inner.zip.012",
+        // Legacy Office, OneNote, Hancom Office, Windows Sandbox.
+        "template.dot",
+        "template.xlt",
+        "addin.xla",
+        "note.one",
+        "문서.hwp",
+        "문서.HWPX",
+        "sandbox.wsb",
     ] {
         assert!(
             is_executable_path(Path::new(name)),
             "{name} must be stamped"
         );
     }
-    for name in ["readme.txt", "photo.png", "data.json", "notes.md", "noext"] {
+    for name in [
+        "readme.txt",
+        "photo.png",
+        "data.json",
+        "notes.md",
+        "noext",
+        "v1.000",
+        "a.12",
+    ] {
         assert!(
             !is_executable_path(Path::new(name)),
             "{name} must not be stamped"
