@@ -49,7 +49,11 @@ impl LenProb {
 
 struct Decoder<'a> {
     arith: Arith<'a>,
-    out: &'a mut [u8],
+    out: &'a mut Vec<u8>,
+    /// Where this block starts in `out`; distances never reach before it.
+    base: usize,
+    /// Decoded size the block header declared.
+    size: usize,
     write_pos: usize,
     literal: LiteralProb,
     prob_len: LenProb,
@@ -68,9 +72,17 @@ struct Decoder<'a> {
     table: Table,
 }
 
-/// Decode one arithmetic-coded block into `out` (exact size known from the
-/// block header). Original: `XAzoDec::Init` + `Decode`.
-pub fn decode_block(input: &[u8], out: &mut [u8]) -> Result<()> {
+/// Output reserved up front per block. Beyond this the buffer grows only
+/// as bytes really decode, so a corrupt block that declares gigabytes
+/// fails after little memory instead of allocating the declared size.
+const MAX_INITIAL_RESERVE: usize = 1024 * 1024;
+
+/// Decode one arithmetic-coded block, appending exactly `size` bytes (from
+/// the block header) to `out`. On error `out` may hold a partial block.
+/// Original: `XAzoDec::Init` + `Decode`.
+pub fn decode_block(input: &[u8], out: &mut Vec<u8>, size: usize) -> Result<()> {
+    let base = out.len();
+    out.reserve(size.min(MAX_INITIAL_RESERVE));
     let mut history_short_dist = History::new(2);
     let mut history_short_len = History::new(2);
     let mut history_len = History::new(128);
@@ -86,6 +98,8 @@ pub fn decode_block(input: &[u8], out: &mut [u8]) -> Result<()> {
     let mut dec = Decoder {
         arith: Arith::new(input),
         out,
+        base,
+        size,
         write_pos: 0,
         literal: LiteralProb::new(),
         prob_len: LenProb::new(),
@@ -108,7 +122,7 @@ pub fn decode_block(input: &[u8], out: &mut [u8]) -> Result<()> {
 
 impl Decoder<'_> {
     fn is_eos(&self) -> bool {
-        self.write_pos >= self.out.len()
+        self.write_pos >= self.size
     }
 
     fn decode(&mut self) -> Result<()> {
@@ -134,7 +148,7 @@ impl Decoder<'_> {
     /// (original `Peek`); the dictionary does not wrap.
     fn peek(&self, distance: usize) -> Result<u8> {
         if self.write_pos > distance {
-            Ok(self.out[self.write_pos - distance - 1])
+            Ok(self.out[self.base + self.write_pos - distance - 1])
         } else if self.write_pos == 0 && distance == 0 {
             Ok(0)
         } else {
@@ -143,10 +157,10 @@ impl Decoder<'_> {
     }
 
     fn write(&mut self, c: u8) -> Result<()> {
-        if self.write_pos >= self.out.len() {
+        if self.write_pos >= self.size {
             return Err(Error::CorruptBlock);
         }
-        self.out[self.write_pos] = c;
+        self.out.push(c);
         self.write_pos += 1;
         Ok(())
     }
@@ -295,5 +309,27 @@ impl Decoder<'_> {
             .checked_sub(pos)
             .ok_or(Error::CorruptBlock)?;
         self.copy_match(dist, len)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corrupt_block_does_not_allocate_the_declared_size() {
+        // 64 KiB of junk decodes for a while and then breaks, while the
+        // header declares 60 MiB (inside the 1000x expansion cap).
+        let declared = 60 * 1024 * 1024;
+        for fill in [0xFFu8, 0xA5, 0x5A] {
+            let mut out = Vec::new();
+            let result = decode_block(&[fill; 64 * 1024], &mut out, declared);
+            assert!(result.is_err(), "fill {fill:#04x}");
+            assert!(
+                out.capacity() < declared / 2,
+                "fill {fill:#04x}: capacity {}",
+                out.capacity()
+            );
+        }
     }
 }

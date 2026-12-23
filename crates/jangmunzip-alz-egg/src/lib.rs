@@ -257,7 +257,9 @@ fn decompress(method: Method, raw: &[u8], uncompressed_size: u64) -> Result<Vec<
     if uncompressed_size > 1024 * 1024
         && uncompressed_size > (raw.len() as u64).saturating_mul(1000)
     {
-        return Err(Error::Invalid("declared size exceeds 1000x compressed size"));
+        return Err(Error::Invalid(
+            "declared size exceeds 1000x compressed size",
+        ));
     }
     // Read at most uncompressed_size+1 so a lying header cannot force an
     // unbounded allocation; the caller checks the exact size afterwards.
@@ -293,6 +295,11 @@ fn decompress(method: Method, raw: &[u8], uncompressed_size: u64) -> Result<Vec<
             if dict_size > 512 * 1024 * 1024 {
                 return Err(Error::Invalid("lzma dictionary too large"));
             }
+            // The decoder allocates the dictionary up front, but matches can
+            // only reach back over bytes already produced, so a dictionary
+            // larger than the output is never needed.
+            let dict_size =
+                dict_size.min(uncompressed_size.clamp(4096, u64::from(u32::MAX)) as u32);
             let reader = lzma_rust2::LzmaReader::new_with_props(
                 &raw[9..],
                 uncompressed_size,
