@@ -12,7 +12,7 @@
 
 - 광고 없음, 계정 없음, 추적 없음, 네트워크 호출 없음
 - 회사·공공기관에서도 무료
-- 무설치 단일 EXE (v0.1.2 약 8.2MiB)
+- 무설치 단일 EXE (v0.1.3 약 8.2MiB)
 - 소스 전체 공개
 
 ## 지원 포맷
@@ -46,9 +46,9 @@ ALZ·EGG·RAR로 새로 압축하는 기능은 만들지 않습니다.
 
 ## 현재 상태 (2026-12-20 실측)
 
-- v0.1.2 릴리스 게시: [다운로드](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.2) (`jangmunzip.exe` 약 8.2MiB)
+- v0.1.3 릴리스 게시: [다운로드](https://github.com/sik8h/jangmunzip/releases/tag/v0.1.3) (`jangmunzip.exe` 약 8.2MiB)
 - 테스트 174개 통과 (ZIP·7Z 왕복 해시, ALZ·EGG 전 방식·전 암호, 나머지 포맷, 셸 규칙)
-- winget 등록 진행 중
+- winget 등록 PR 제출됨, 심사 대기 중
 - 한글 입력·실화면은 Windows 실기 확인 전
 
 ## 업데이트
